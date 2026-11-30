@@ -26,9 +26,10 @@ const definedFields = (record) => Object.fromEntries(
 );
 
 export class UserRepository extends IUserRepository {
-  async findById(id) {
+  async findById(id, { loadedUser = null } = {}) {
     const numericId = resolvePatientId(id);
     if (!numericId) return null;
+    if (loadedUser && resolvePatientId(loadedUser.id) === numericId) return toUser(loadedUser);
     if (isDatabaseConnected()) {
       const record = await UserModel.findOne({ id: numericId }).lean();
       if (!record) return null;

@@ -3,6 +3,7 @@ import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { store } from '../../../shared/database/store.js';
 import { ConflictError } from '../../../shared/errors/index.js';
 import { clinicDateBoundary, clinicDateTimeParts } from '../domain/clinic-time.js';
+import { getDatabaseBinding } from '../../../shared/database/runtime.js';
 
 const plain = (value) => value && typeof value.toObject === 'function' ? value.toObject() : value;
 const addCalendarDay = (dateKey) => {
@@ -96,26 +97,25 @@ export class AppointmentRepository {
     const tomorrowStartIso = clinicDateBoundary(tomorrowKey, timeZone);
 
     if (isDatabaseConnected()) {
-      const [statusCounts, todayCount, totalCount] = await Promise.all([
-        AppointmentModel.aggregate([
-          { $group: { _id: '$status', count: { $sum: 1 } } },
-        ]),
-        AppointmentModel.countDocuments({
-          starts_at: { $gte: todayStartIso, $lt: tomorrowStartIso },
-          status: { $nin: ['Cancelled', 'No show'] },
-        }),
-        AppointmentModel.countDocuments({}),
-      ]);
-      const countsByStatus = {};
-      for (const row of statusCounts) {
-        if (row._id) countsByStatus[row._id] = row.count;
-      }
+      const row = await getDatabaseBinding().prepare(`
+        SELECT
+          (SELECT COUNT(*) FROM clinic_appointments) AS total,
+          (SELECT COUNT(*) FROM clinic_appointments
+            WHERE json_extract(payload, '$.starts_at') >= ?
+              AND json_extract(payload, '$.starts_at') < ?
+              AND (json_type(payload, '$.status') IS NULL
+                OR json_type(payload, '$.status') = 'null'
+                OR json_extract(payload, '$.status') NOT IN ('Cancelled', 'No show'))) AS today,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE json_extract(payload, '$.status') = 'Pending') AS pending,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE json_extract(payload, '$.status') = 'Confirmed') AS confirmed,
+          (SELECT COUNT(*) FROM clinic_appointments WHERE json_extract(payload, '$.status') = 'Completed') AS completed
+      `).bind(todayStartIso, tomorrowStartIso).first();
       return {
-        total: totalCount,
-        today: todayCount,
-        pending: countsByStatus['Pending'] || 0,
-        confirmed: countsByStatus['Confirmed'] || 0,
-        completed: countsByStatus['Completed'] || 0,
+        total: Number(row?.total || 0),
+        today: Number(row?.today || 0),
+        pending: Number(row?.pending || 0),
+        confirmed: Number(row?.confirmed || 0),
+        completed: Number(row?.completed || 0),
       };
     }
 
@@ -140,9 +140,26 @@ export class AppointmentRepository {
     };
   }
 
-  async listByPatient(userId) {
-    if (isDatabaseConnected()) return AppointmentModel.find({ userId: Number(userId) }).sort({ starts_at: -1 }).lean();
-    return store.appointments.filter((item) => Number(item.userId) === Number(userId)).sort((a, b) => b.starts_at.localeCompare(a.starts_at));
+  async listByPatient(userId, { limit } = {}) {
+    if (isDatabaseConnected()) {
+      let query = AppointmentModel.find({ userId: Number(userId) }).sort({ starts_at: -1 });
+      if (Number.isInteger(limit) && limit > 0) query = query.limit(limit);
+      return query.lean();
+    }
+    let appointments = store.appointments.filter((item) => Number(item.userId) === Number(userId)).sort((a, b) => b.starts_at.localeCompare(a.starts_at));
+    if (Number.isInteger(limit) && limit > 0) appointments = appointments.slice(0, limit);
+    return appointments;
+  }
+
+  async countNonterminalByPatient(userId) {
+    const filter = {
+      userId: Number(userId),
+      status: { $nin: ['Cancelled', 'Completed', 'cancelled', 'completed'] },
+    };
+    if (isDatabaseConnected()) return AppointmentModel.countDocuments(filter);
+    return store.appointments.filter((item) =>
+      Number(item.userId) === Number(userId) && !['cancelled', 'completed'].includes(String(item.status || '').toLowerCase()),
+    ).length;
   }
 
   async list({ from, to, status, payment_status, limit = 500 } = {}) {

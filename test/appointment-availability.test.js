@@ -6,6 +6,8 @@ import { store } from '../src/shared/database/store.js';
 const mockResponse = () => ({
   statusCode: 200,
   data: null,
+  headers: {},
+  setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
   status(code) { this.statusCode = code; return this; },
   json(payload) { this.data = payload; return this; },
 });
@@ -51,6 +53,8 @@ test('public appointment availability exposes clinic-local slots without patient
   );
 
   assert.equal(res.statusCode, 200);
+  assert.equal(res.headers['cache-control'], 'no-cache, no-store, must-revalidate');
+  assert.equal(res.headers['cloudflare-cdn-cache-control'], 'no-cache, no-store');
   assert.equal(res.data.data.timezone, 'Asia/Kolkata');
   assert.equal(res.data.data.booking_window_days, 90);
   assert.equal(res.data.data.slot_interval_minutes, 30);

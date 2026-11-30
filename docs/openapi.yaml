@@ -3126,6 +3126,18 @@ paths:
         - name: X-App-Build
           in: header
           schema: { type: string }
+        - name: X-User-City
+          in: header
+          schema: { type: string }
+        - name: X-User-State
+          in: header
+          schema: { type: string }
+        - name: city
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string }
       responses:
         '200': { $ref: '#/components/responses/Success' }
 

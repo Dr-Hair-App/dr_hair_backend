@@ -67,6 +67,8 @@ const publicReport = (report) => ({
   created_at: report.created_at,
 });
 
+const CLINICAL_HISTORY_LIMIT = 100;
+
 export class PatientClinicalController {
   constructor({
     hairTestRepository,
@@ -97,16 +99,21 @@ export class PatientClinicalController {
   getClinicalRecord = async (req, res, next) => {
     try {
       const userId = req.user.id;
-      const [assessments, carePlans, reports, appointments] = await Promise.all([
-        this.hairTestRepository?.findByUserId ? this.hairTestRepository.findByUserId(userId) : [],
-        this.treatmentRepository?.findByUserId ? this.treatmentRepository.findByUserId(userId) : [],
+      const queryLimit = CLINICAL_HISTORY_LIMIT + 1;
+      const [assessmentRows, carePlanRows, reportRows, appointmentRows] = await Promise.all([
+        this.hairTestRepository?.findByUserId ? this.hairTestRepository.findByUserId(userId, { limit: queryLimit }) : [],
+        this.treatmentRepository?.findByUserId ? this.treatmentRepository.findByUserId(userId, { limit: queryLimit }) : [],
         this.clinicalReportRepository?.listSharedByUserId
-          ? this.clinicalReportRepository.listSharedByUserId(userId)
+          ? this.clinicalReportRepository.listSharedByUserId(userId, { limit: queryLimit })
           : this.clinicalReportRepository?.listByUserId
-            ? this.clinicalReportRepository.listByUserId(userId)
+            ? this.clinicalReportRepository.listByUserId(userId, { limit: queryLimit })
             : [],
-        this.appointmentRepository?.listByPatient ? this.appointmentRepository.listByPatient(userId) : [],
+        this.appointmentRepository?.listByPatient ? this.appointmentRepository.listByPatient(userId, { limit: queryLimit }) : [],
       ]);
+      const assessments = (assessmentRows || []).slice(0, CLINICAL_HISTORY_LIMIT);
+      const carePlans = (carePlanRows || []).slice(0, CLINICAL_HISTORY_LIMIT);
+      const reports = (reportRows || []).slice(0, CLINICAL_HISTORY_LIMIT);
+      const appointments = (appointmentRows || []).slice(0, CLINICAL_HISTORY_LIMIT);
       const submittedAssessments = (assessments || []).filter((assessment) => assessment.status !== 'draft');
       const sharedReports = (reports || []).filter((r) => r.visibility === 'Shared' && r.scanning_status === 'clean' && !r.deleted_at);
       const etag = computeClinicalRecordEtag({
@@ -145,6 +152,15 @@ export class PatientClinicalController {
           care_plans: carePlans.map((plan) => ({ ...(typeof plan.toResponse === 'function' ? plan.toResponse() : plan), reference_no: plan.reference_no })),
           reports: sharedReports.map(publicReport),
           appointments,
+          history: {
+            limit: CLINICAL_HISTORY_LIMIT,
+            has_more: {
+              assessments: (assessmentRows || []).length > CLINICAL_HISTORY_LIMIT,
+              care_plans: (carePlanRows || []).length > CLINICAL_HISTORY_LIMIT,
+              reports: (reportRows || []).length > CLINICAL_HISTORY_LIMIT,
+              appointments: (appointmentRows || []).length > CLINICAL_HISTORY_LIMIT,
+            },
+          },
         },
       });
     } catch (error) {
@@ -257,21 +273,25 @@ export class PatientClinicalController {
   getHomeSummary = async (req, res, next) => {
     try {
       const userId = req.user.id;
-      const [assessments, draft, carePlans, reports, appointments, shopFlag, aptFlag] = await Promise.all([
-        this.hairTestRepository?.findByUserId ? this.hairTestRepository.findByUserId(userId) : [],
+      const userCity = String(req.headers?.['x-user-city'] || req.query?.city || '').trim();
+      const userState = String(req.headers?.['x-user-state'] || req.query?.state || '').trim();
+      const [assessments, draft, carePlans, reports, appointments, sharedReportCount, upcomingAppointmentCount, shopFlag, aptFlag] = await Promise.all([
+        this.hairTestRepository?.findByUserId ? this.hairTestRepository.findByUserId(userId, { limit: 1 }) : [],
         this.hairTestRepository?.getDraft ? this.hairTestRepository.getDraft(userId) : null,
-        this.treatmentRepository?.findByUserId ? this.treatmentRepository.findByUserId(userId) : [],
+        this.treatmentRepository?.findByUserId ? this.treatmentRepository.findByUserId(userId, { limit: 1 }) : [],
         this.clinicalReportRepository?.listSharedByUserId
-          ? this.clinicalReportRepository.listSharedByUserId(userId)
+          ? this.clinicalReportRepository.listSharedByUserId(userId, { limit: 1 })
           : this.clinicalReportRepository?.listByUserId
-            ? this.clinicalReportRepository.listByUserId(userId)
+            ? this.clinicalReportRepository.listByUserId(userId, { limit: 1 })
             : [],
-        this.appointmentRepository?.listByPatient ? this.appointmentRepository.listByPatient(userId) : [],
+        this.appointmentRepository?.listByPatient ? this.appointmentRepository.listByPatient(userId, { limit: 100 }) : [],
+        this.clinicalReportRepository?.countSharedByUserId ? this.clinicalReportRepository.countSharedByUserId(userId) : null,
+        this.appointmentRepository?.countNonterminalByPatient ? this.appointmentRepository.countNonterminalByPatient(userId) : null,
         this.featureFlagRepository?.evaluate
-          ? Promise.resolve(this.featureFlagRepository.evaluate('shop', { platform: 'patient' })).catch(() => null)
+          ? Promise.resolve(this.featureFlagRepository.evaluate('shop', { platform: 'patient', city: userCity, state: userState })).catch(() => null)
           : null,
         this.featureFlagRepository?.evaluate
-          ? Promise.resolve(this.featureFlagRepository.evaluate('clinic_appointment', { platform: 'patient' })).catch(() => null)
+          ? Promise.resolve(this.featureFlagRepository.evaluate('clinic_appointment', { platform: 'patient', city: userCity, state: userState })).catch(() => null)
           : null,
       ]);
 
@@ -286,6 +306,9 @@ export class PatientClinicalController {
       const sharedReports = (reports || [])
         .filter((r) => r.visibility === 'Shared' && r.scanning_status === 'clean' && !r.deleted_at)
         .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+      const sharedReportsTotal = sharedReportCount != null && Number.isFinite(Number(sharedReportCount))
+        ? Number(sharedReportCount)
+        : sharedReports.length;
       const latestSharedReport = sharedReports[0] || null;
 
       const activeCarePlans = (carePlans || [])
@@ -559,8 +582,8 @@ export class PatientClinicalController {
             mime_type: latestSharedReport.mime_type || '',
           } : null,
           reports_summary: {
-            total_count: (reports || []).length,
-            shared_count: sharedReports.length,
+            total_count: sharedReportsTotal,
+            shared_count: sharedReportsTotal,
             latest_shared_id: latestSharedReport ? String(latestSharedReport.id) : null,
             latest_shared_title: latestSharedReport?.title || null,
             latest_shared_at: latestSharedReport?.created_at || null,
@@ -577,8 +600,10 @@ export class PatientClinicalController {
             doctor_review_complete: isReviewed,
             assessment_review_complete: assessmentReviewComplete,
             has_active_care_plan: Boolean(latestCarePlan),
-            shared_reports_count: sharedReports.length,
-            upcoming_appointments_count: (appointments || []).filter((a) => !['cancelled', 'completed'].includes(String(a.status).toLowerCase())).length,
+            shared_reports_count: sharedReportsTotal,
+            upcoming_appointments_count: upcomingAppointmentCount != null && Number.isFinite(Number(upcomingAppointmentCount))
+              ? Number(upcomingAppointmentCount)
+              : (appointments || []).filter((a) => !['cancelled', 'completed'].includes(String(a.status).toLowerCase())).length,
           },
           feature_flags: {
             shop_enabled: shopEnabled,

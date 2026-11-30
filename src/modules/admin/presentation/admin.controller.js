@@ -12,6 +12,35 @@ import { sendPushNotification } from '../../notifications/infrastructure/Firebas
 import { OrderModel, AppointmentModel } from '../../../shared/database/models.js';
 import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { store } from '../../../shared/database/store.js';
+import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
+import { invalidateAuthenticatedUserCache } from '../../../shared/middlewares/auth-user-cache.js';
+
+const ADMIN_DASHBOARD_CACHE_TTL_MS = 30_000;
+let adminDashboardCache = null;
+let adminDashboardInFlight = null;
+let adminDashboardCacheRevision = 0;
+
+const cloneDashboardSummary = (summary) => JSON.parse(JSON.stringify(summary));
+
+async function getCachedAdminDashboardSummary(loadSummary) {
+  if (!isDatabaseConnected()) return loadSummary();
+  const now = Date.now();
+  if (adminDashboardCache && adminDashboardCache.expiresAt > now) {
+    return cloneDashboardSummary(adminDashboardCache.value);
+  }
+  if (adminDashboardInFlight) return cloneDashboardSummary(await adminDashboardInFlight);
+  const revision = adminDashboardCacheRevision;
+  adminDashboardInFlight = Promise.resolve().then(loadSummary);
+  try {
+    const summary = await adminDashboardInFlight;
+    if (revision === adminDashboardCacheRevision) {
+      adminDashboardCache = { value: cloneDashboardSummary(summary), expiresAt: Date.now() + ADMIN_DASHBOARD_CACHE_TTL_MS };
+    }
+    return cloneDashboardSummary(summary);
+  } finally {
+    adminDashboardInFlight = null;
+  }
+}
 
 const reportResponse = (report) => ({
   id: report.id,
@@ -275,17 +304,43 @@ export class AdminController {
       }
       const patient = await this.userRepository.findById(req.params.userId);
       if (!patient || patient.role !== 'user') throw new NotFoundError('Patient not found.');
-      const assessments = await this.hairTestRepository.findByUserId(patient.id, { includeArchived: true });
-      const treatmentsByAssessment = await Promise.all(assessments.map((assessment) =>
-        this.treatmentRepository.findByTestIdentifier(assessment.reference_no, { userId: patient.id }),
-      ));
-      const [reports, archivedReports, appointments, activity, progressCheckIns] = await Promise.all([
+      const [assessments, patientTreatments, reports, archivedReports, appointments, activity, progressCheckIns] = await Promise.all([
+        this.hairTestRepository.findByUserId(patient.id, { includeArchived: true }),
+        this.treatmentRepository?.findByUserId
+          ? this.treatmentRepository.findByUserId(patient.id)
+          : Promise.resolve(null),
         this.clinicalReportRepository.listByUserId(patient.id),
         this.clinicalReportRepository.listArchivedByUserId(patient.id),
         this.appointmentRepository.listByPatient(patient.id),
         this.patientActivityRepository.listByPatient(patient.id),
         this.progressCheckInRepository.listByUserId(patient.id),
       ]);
+      const treatmentsByAssessment = patientTreatments
+        ? (() => {
+            const byIdentifier = new Map();
+            for (const treatment of patientTreatments) {
+              for (const identifier of [treatment.reference_no, treatment.test_id, treatment.id]) {
+                if (identifier === null || identifier === undefined || identifier === '') continue;
+                const key = String(identifier);
+                if (!byIdentifier.has(key)) byIdentifier.set(key, []);
+                byIdentifier.get(key).push(treatment);
+              }
+            }
+            return assessments.map((assessment) => {
+              const referenceNo = String(assessment.reference_no || '').trim();
+              if (!referenceNo) return [];
+              const matches = [...(byIdentifier.get(referenceNo) || [])];
+              // Preserve findByTestIdentifier semantics: an assessment ID is
+              // only a treatment key when the assessment reference is numeric.
+              if (Number.isFinite(Number(referenceNo))) {
+                matches.push(...(byIdentifier.get(String(assessment.id ?? '')) || []));
+              }
+              return [...new Map(matches.map((treatment) => [String(treatment.id), treatment])).values()];
+            });
+          })()
+        : await Promise.all(assessments.map((assessment) =>
+            this.treatmentRepository.findByTestIdentifier(assessment.reference_no, { userId: patient.id }),
+          ));
       const safeAssessments = await Promise.all(assessments.map(async (assessment) => ({
         ...assessment,
         scalp_photos: await Promise.all((assessment.scalp_photos || []).filter((photo) => !photo.deleted_at).map(async (photo) => ({
@@ -434,6 +489,7 @@ export class AdminController {
         update[field] = normalized || (field === 'name' ? '' : null);
       }
       const updated = await this.userRepository.update(patientId, update);
+      invalidateAuthenticatedUserCache(patientId);
       await this.patientActivityRepository?.record({
         userId: current.id,
         patientCode: current.patient_code,
@@ -466,6 +522,7 @@ export class AdminController {
         status: newStatus,
         blocked_reason: reason || (shouldBlock ? 'Administrative suspension' : null),
       });
+      invalidateAuthenticatedUserCache(patientId);
 
       if (shouldBlock && this.sessionRepository?.revokeAllForUser) {
         await this.sessionRepository.revokeAllForUser(current.id, 'ACCOUNT_BLOCKED');
@@ -505,6 +562,7 @@ export class AdminController {
 
       const deleted = await this.userRepository.deleteAccount(patientId);
       if (!deleted) throw new NotFoundError('Patient account could not be found or was already deleted.');
+      invalidateAuthenticatedUserCache(patientId);
 
       if (this.sessionRepository?.revokeAllForUser) {
         await this.sessionRepository.revokeAllForUser(current.id, 'ACCOUNT_DELETED');
@@ -1557,6 +1615,7 @@ export class AdminController {
         created_by: actor,
         updated_by: actor,
       });
+      await bumpCatalogCacheVersion();
       await this.auditEventRepository?.record?.({
         actor,
         action: 'review.created',
@@ -1601,6 +1660,7 @@ export class AdminController {
         updated_by: actor,
       });
       if (!updated) throw new NotFoundError('Review not found.');
+      await bumpCatalogCacheVersion();
       await this.auditEventRepository?.record?.({
         actor,
         action: 'review.updated',
@@ -1623,6 +1683,7 @@ export class AdminController {
       }
       const deleted = await this.reviewRepository.delete(id);
       if (!deleted) throw new NotFoundError('Review not found.');
+      await bumpCatalogCacheVersion();
       const actor = String(req.user?.email || req.user?.login || 'Admin');
       await this.auditEventRepository?.record?.({
         actor,
@@ -1650,6 +1711,7 @@ export class AdminController {
       }
       const review = await this.reviewRepository.updateStatus(id, status);
       if (!review) throw new NotFoundError('Review not found.');
+      await bumpCatalogCacheVersion();
       const actor = String(req.user?.email || req.user?.login || 'Admin');
       await this.auditEventRepository?.record?.({
         actor,
@@ -1665,101 +1727,115 @@ export class AdminController {
 
   getDashboardSummary = async (req, res, next) => {
     try {
-      // These sources are independent. Start all reads together so dashboard
-      // latency is bounded by the slowest repository call instead of their sum.
-      const [patientCountResult, apptMetrics, testSummary, reps, prods, logs] = await Promise.all([
-        this.userRepository?.count
-          ? this.userRepository.count()
-          : this.userRepository?.list
-            ? this.userRepository.list({ limit: 1 })
-            : Promise.resolve(0),
-        this.appointmentRepository?.getDashboardMetrics
-          ? this.appointmentRepository.getDashboardMetrics({ timeZone: 'Asia/Kolkata' })
-          : (this.appointmentRepository?.list?.({ limit: 500 }) ?? Promise.resolve(null)),
-        this.hairTestRepository?.getStatusSummary
-          ? this.hairTestRepository.getStatusSummary()
-          : (this.hairTestRepository?.listAdmin
-            ? this.hairTestRepository.listAdmin({ limit: 100 })
-            : (this.hairTestRepository?.list?.({ limit: 100 }) ?? Promise.resolve(null))),
-        this.clinicalReportRepository?.listAll?.() ?? Promise.resolve(null),
-        this.productRepository?.list?.({ limit: 100 }) ?? Promise.resolve(null),
-        this.auditEventRepository?.list?.({ limit: 10 }) ?? Promise.resolve(null),
-      ]);
+      const data = await getCachedAdminDashboardSummary(async () => {
+        // Independent sources run concurrently. The summary is cached briefly
+        // per Worker isolate to avoid re-running all aggregate reads on each visit.
+        const [patientCountResult, apptMetrics, testSummary, reportMetrics, productMetrics, logs] = await Promise.all([
+          this.userRepository?.count
+            ? this.userRepository.count()
+            : this.userRepository?.list
+              ? this.userRepository.list({ limit: 1 })
+              : Promise.resolve(0),
+          this.appointmentRepository?.getDashboardMetrics
+            ? this.appointmentRepository.getDashboardMetrics({ timeZone: 'Asia/Kolkata' })
+            : (this.appointmentRepository?.list?.({ limit: 500 }) ?? Promise.resolve(null)),
+          this.hairTestRepository?.getStatusSummary
+            ? this.hairTestRepository.getStatusSummary()
+            : (this.hairTestRepository?.listAdmin
+              ? this.hairTestRepository.listAdmin({ limit: 100 })
+              : (this.hairTestRepository?.list?.({ limit: 100 }) ?? Promise.resolve(null))),
+          this.clinicalReportRepository?.getDashboardMetrics
+            ? this.clinicalReportRepository.getDashboardMetrics()
+            : (this.clinicalReportRepository?.listAll?.() ?? Promise.resolve(null)),
+          this.productRepository?.getDashboardMetrics
+            ? this.productRepository.getDashboardMetrics()
+            : (this.productRepository?.list?.({ limit: 100 }) ?? Promise.resolve(null)),
+          this.auditEventRepository?.list?.({ limit: 10 }) ?? Promise.resolve(null),
+        ]);
 
-      const totalPatients = typeof patientCountResult === 'number'
-        ? patientCountResult
-        : (patientCountResult?.total || 0);
+        const totalPatients = typeof patientCountResult === 'number'
+          ? patientCountResult
+          : (patientCountResult?.total || 0);
 
-      let totalAppointments = 0;
-      let todayAppointments = 0;
-      let pendingAppointments = 0;
-      let confirmedAppointments = 0;
-      let completedAppointments = 0;
-      if (apptMetrics) {
-        if (typeof apptMetrics.total === 'number' && apptMetrics.today !== undefined) {
-          totalAppointments = apptMetrics.total;
-          todayAppointments = apptMetrics.today;
-          pendingAppointments = apptMetrics.pending || 0;
-          confirmedAppointments = apptMetrics.confirmed || 0;
-          completedAppointments = apptMetrics.completed || 0;
-        } else {
-          const items = Array.isArray(apptMetrics) ? apptMetrics : (apptMetrics?.items || []);
-          totalAppointments = Array.isArray(apptMetrics) ? apptMetrics.length : (apptMetrics?.total || items.length);
-          const kolkataDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-          todayAppointments = items.filter(
-            (a) => (a.starts_at || '').slice(0, 10) === kolkataDateStr && !['Cancelled', 'No show'].includes(a.status),
-          ).length;
-          pendingAppointments = items.filter((a) => a.status === 'Pending').length;
-          confirmedAppointments = items.filter((a) => a.status === 'Confirmed').length;
-          completedAppointments = items.filter((a) => a.status === 'Completed').length;
+        let totalAppointments = 0;
+        let todayAppointments = 0;
+        let pendingAppointments = 0;
+        let confirmedAppointments = 0;
+        let completedAppointments = 0;
+        if (apptMetrics) {
+          if (typeof apptMetrics.total === 'number' && apptMetrics.today !== undefined) {
+            totalAppointments = apptMetrics.total;
+            todayAppointments = apptMetrics.today;
+            pendingAppointments = apptMetrics.pending || 0;
+            confirmedAppointments = apptMetrics.confirmed || 0;
+            completedAppointments = apptMetrics.completed || 0;
+          } else {
+            const items = Array.isArray(apptMetrics) ? apptMetrics : (apptMetrics?.items || []);
+            totalAppointments = Array.isArray(apptMetrics) ? apptMetrics.length : (apptMetrics?.total || items.length);
+            const kolkataDateStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+            todayAppointments = items.filter(
+              (a) => (a.starts_at || '').slice(0, 10) === kolkataDateStr && !['Cancelled', 'No show'].includes(a.status),
+            ).length;
+            pendingAppointments = items.filter((a) => a.status === 'Pending').length;
+            confirmedAppointments = items.filter((a) => a.status === 'Confirmed').length;
+            completedAppointments = items.filter((a) => a.status === 'Completed').length;
+          }
         }
-      }
 
-      let totalAssessments = 0;
-      let pendingAssessments = 0;
-      if (testSummary) {
-        if (typeof testSummary.total === 'number' && (testSummary.submitted !== undefined || testSummary.under_review !== undefined)) {
-          totalAssessments = testSummary.total;
-          pendingAssessments = (testSummary.submitted || 0) + (testSummary.under_review || 0);
-        } else {
-          const items = Array.isArray(testSummary) ? testSummary : (testSummary?.items || []);
-          totalAssessments = Array.isArray(testSummary) ? testSummary.length : (testSummary?.total || items.length);
-          pendingAssessments = items.filter((t) => {
-            const st = String(t.status || '').toLowerCase();
-            return st === 'submitted' || st === 'under_review' || st === 'review' || !t.reviewed;
-          }).length;
+        let totalAssessments = 0;
+        let pendingAssessments = 0;
+        if (testSummary) {
+          if (typeof testSummary.total === 'number' && (testSummary.submitted !== undefined || testSummary.under_review !== undefined)) {
+            totalAssessments = testSummary.total;
+            pendingAssessments = (testSummary.pending || 0) + (testSummary.submitted || 0) + (testSummary.under_review || 0);
+          } else {
+            const items = Array.isArray(testSummary) ? testSummary : (testSummary?.items || []);
+            totalAssessments = Array.isArray(testSummary) ? testSummary.length : (testSummary?.total || items.length);
+            pendingAssessments = items.filter((t) => {
+              const st = String(t.status || '').toLowerCase();
+              return st === 'submitted' || st === 'under_review' || st === 'review' || !t.reviewed;
+            }).length;
+          }
         }
-      }
 
-      let totalReports = 0;
-      let sharedReports = 0;
-      if (reps) {
-        totalReports = reps.length;
-        sharedReports = reps.filter((r) => r.visibility === 'Shared').length;
-      }
+        let totalReports = 0;
+        let sharedReports = 0;
+        if (reportMetrics) {
+          if (typeof reportMetrics.total === 'number' && typeof reportMetrics.shared === 'number') {
+            totalReports = reportMetrics.total;
+            sharedReports = reportMetrics.shared;
+          } else {
+            totalReports = reportMetrics.length;
+            sharedReports = reportMetrics.filter((r) => r.visibility === 'Shared').length;
+          }
+        }
 
-      let totalProducts = 0;
-      let lowStockProducts = 0;
-      if (prods) {
-        const items = prods?.items || [];
-        totalProducts = prods?.total || items.length;
-        lowStockProducts = items.filter((p) => (p.stock || p.inventory_count || 0) < 10).length;
-      }
+        let totalProducts = 0;
+        let lowStockProducts = 0;
+        if (productMetrics) {
+          if (typeof productMetrics.total === 'number' && typeof productMetrics.lowStock === 'number') {
+            totalProducts = productMetrics.total;
+            lowStockProducts = productMetrics.lowStock;
+          } else {
+            const items = productMetrics?.items || [];
+            totalProducts = productMetrics?.total || items.length;
+            lowStockProducts = items.filter((p) => (p.stock || p.inventory_count || 0) < 10).length;
+          }
+        }
 
-      let recentActivity = [];
-      if (logs) {
-        recentActivity = (logs?.items || []).map((e) => ({
-          id: e.id,
-          who: e.actor,
-          action: e.action,
-          target: e.target,
-          type: e.targetType || 'System',
-          time: e.created_at ? new Date(e.created_at).toISOString() : new Date().toISOString(),
-        }));
-      }
+        let recentActivity = [];
+        if (logs) {
+          recentActivity = (logs?.items || []).map((e) => ({
+            id: e.id,
+            who: e.actor,
+            action: e.action,
+            target: e.target,
+            type: e.targetType || 'System',
+            time: e.created_at ? new Date(e.created_at).toISOString() : new Date().toISOString(),
+          }));
+        }
 
-      return sendSuccess(res, {
-        data: {
+        return {
           patients: { total: totalPatients },
           appointments: {
             total: totalAppointments,
@@ -1781,8 +1857,9 @@ export class AdminController {
             lowStockProducts,
           },
           recentActivity,
-        },
+        };
       });
+      return sendSuccess(res, { data });
     } catch (error) {
       next(error);
     }
@@ -1965,9 +2042,7 @@ export class AdminController {
       const { key } = req.params;
       const actor = req.user?.email || 'Super Admin';
       if (!this.featureFlagRepository) throw new NotFoundError('Feature flag management is not configured.');
-      const { enabled, rolloutPercentage, effectiveDate, platform, description, title, group } = req.body || {};
-
-      const updated = await this.featureFlagRepository.setFlag(key, {
+      const {
         enabled,
         rolloutPercentage,
         effectiveDate,
@@ -1975,8 +2050,27 @@ export class AdminController {
         description,
         title,
         group,
+        allowed_cities,
+        service_location,
+        allow_travel_opt_in,
+      } = req.body || {};
+
+      const setPayload = {
         updatedBy: actor,
-      });
+      };
+      if (enabled !== undefined) setPayload.enabled = enabled;
+      if (rolloutPercentage !== undefined) setPayload.rolloutPercentage = rolloutPercentage;
+      if (effectiveDate !== undefined) setPayload.effectiveDate = effectiveDate;
+      if (platform !== undefined) setPayload.platform = platform;
+      if (description !== undefined) setPayload.description = description;
+      if (title !== undefined) setPayload.title = title;
+      if (group !== undefined) setPayload.group = group;
+      if (allowed_cities !== undefined) setPayload.allowed_cities = allowed_cities;
+      if (service_location !== undefined) setPayload.service_location = service_location;
+      if (allow_travel_opt_in !== undefined) setPayload.allow_travel_opt_in = allow_travel_opt_in;
+
+      const updated = await this.featureFlagRepository.setFlag(key, setPayload);
+      await bumpCatalogCacheVersion();
 
       if (this.auditEventRepository?.record) {
         await this.auditEventRepository.record({
@@ -2077,6 +2171,7 @@ export class AdminController {
         updateMessage,
         updatedBy: actor,
       });
+      await bumpCatalogCacheVersion();
 
       if (this.auditEventRepository?.record) {
         await this.auditEventRepository.record({
@@ -2115,9 +2210,35 @@ export class AdminController {
         first_appointment_free: false,
       };
 
+      const userCity = String(req.headers?.['x-user-city'] || req.query?.city || '').trim();
+      const userState = String(req.headers?.['x-user-state'] || req.query?.state || '').trim();
+      let featureDetails = {};
+
       if (this.featureFlagRepository) {
         const flagList = await this.featureFlagRepository.list({ platform });
-        flags = Object.fromEntries(flagList.map((f) => [f.key, f.enabled]));
+        const evaluations = typeof this.featureFlagRepository.evaluateMany === 'function'
+          ? await this.featureFlagRepository.evaluateMany(flagList, { platform, city: userCity, state: userState })
+          : null;
+        const evaluatedEntries = await Promise.all(flagList.map(async (f) => {
+          const evaluated = evaluations?.[f.key] || (typeof this.featureFlagRepository.evaluate === 'function'
+            ? await this.featureFlagRepository.evaluate(f.key, { platform, city: userCity, state: userState })
+            : { enabled: Boolean(f.enabled), location_matched: true, allowed_cities: [], service_location: '', allow_travel_opt_in: false });
+          return [f.key, f, evaluated];
+        }));
+        flags = Object.fromEntries(evaluatedEntries.map(([key, _f, evaluated]) => [key, Boolean(evaluated.enabled)]));
+        featureDetails = Object.fromEntries(
+          evaluatedEntries.map(([key, f, evaluated]) => [
+            key,
+            {
+              enabled: Boolean(f.enabled),
+              effective_enabled: Boolean(evaluated.enabled),
+              location_matched: evaluated.location_matched !== false,
+              allowed_cities: evaluated.allowed_cities || [],
+              service_location: evaluated.service_location || '',
+              allow_travel_opt_in: Boolean(evaluated.allow_travel_opt_in),
+            },
+          ]),
+        );
         const billingFlag = flagList.find((f) => f.key === 'clinic_appointment_billing');
         if (billingFlag) {
           const rawFee = billingFlag.metadata?.consultation_fee;
@@ -2152,7 +2273,7 @@ export class AdminController {
           .map((value) => value.trim())
           .filter(Boolean);
         const varyHeaders = new Set(existingVary.map((value) => value.toLowerCase()));
-        for (const header of ['X-Platform', 'X-App-Version', 'X-App-Build']) {
+        for (const header of ['X-Platform', 'X-App-Version', 'X-App-Build', 'X-User-City', 'X-User-State']) {
           if (!varyHeaders.has(header.toLowerCase())) existingVary.push(header);
         }
         res.setHeader('Vary', existingVary.join(', '));
@@ -2164,6 +2285,8 @@ export class AdminController {
           version: clientVersion,
           versionCheck,
           features: flags,
+          feature_details: featureDetails,
+          user_location: userCity ? { city: userCity, state: userState } : null,
           appointment_billing: appointmentBilling,
         },
       });

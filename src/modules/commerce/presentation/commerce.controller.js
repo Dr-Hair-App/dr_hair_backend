@@ -2,6 +2,7 @@ import { sendSuccess, sendCreated } from '../../../shared/utils/response.js';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../../../shared/errors/index.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { sendPushNotification } from '../../notifications/infrastructure/FirebaseAdminMessaging.js';
+import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
 
 function manualTracking(fulfillment) {
   const trackUrl = String(fulfillment.tracking_url || '').trim();
@@ -1186,9 +1187,10 @@ export class CommerceController {
     try {
       const { status, page, limit } = req.query;
       const result = await this.couponRepository.list({ status, page, limit });
-      const analytics = this.orderRepository?.getCouponAnalytics
+      const isAdmin = req.user?.role === 'admin';
+      const analytics = isAdmin && this.orderRepository?.getCouponAnalytics
         ? await this.orderRepository.getCouponAnalytics()
-        : { available: true, discounted_sales: 0, total_discount_given: 0, total_redemptions: 0, by_coupon: {} };
+        : { available: false, discounted_sales: 0, total_discount_given: 0, total_redemptions: 0, by_coupon: {} };
 
       const coupons = result.items.map((c) => {
         const stats = analytics.by_coupon?.[c.code?.toUpperCase()] || null;
@@ -1217,6 +1219,7 @@ export class CommerceController {
   async createCoupon(req, res, next) {
     try {
       const coupon = await this.couponRepository.create(req.body);
+      await bumpCatalogCacheVersion();
       return sendCreated(res, { coupon, ...coupon }, `Coupon ${coupon.code} created`);
     } catch (err) {
       next(err);
@@ -1227,6 +1230,7 @@ export class CommerceController {
     try {
       const { id } = req.params;
       const coupon = await this.couponRepository.update(id, req.body);
+      await bumpCatalogCacheVersion();
       return sendSuccess(res, coupon, `Coupon ${coupon.code} updated`);
     } catch (err) {
       next(err);
@@ -1237,6 +1241,7 @@ export class CommerceController {
     try {
       const { id } = req.params;
       await this.couponRepository.delete(id);
+      await bumpCatalogCacheVersion();
       return sendSuccess(res, { id }, 'Coupon deleted successfully');
     } catch (err) {
       next(err);

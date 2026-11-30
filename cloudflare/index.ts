@@ -45,10 +45,6 @@ const PUBLIC_PREFIXES = [
   "/products",
   "/api/v1/videos",
   "/api/v1/content",
-  "/policies",
-  "/faqs",
-  "/stories",
-  "/tips",
   "/services",
   "/api/v1/services",
   "/api/v1/reviews",
@@ -60,7 +56,6 @@ const PUBLIC_EXACT_PATHS = [
   "/api/v1/app/config",
   "/api/v1/app/version",
   "/api/v1/appointments/closed-dates",
-  "/api/v1/appointments/availability",
   "/api/v1/commerce/coupons",
 ];
 
@@ -133,9 +128,11 @@ export const getCatalogCacheVersion = async (requestEnv: typeof env): Promise<st
 
 export const createVersionedCacheKey = (request: Request, cacheVersion?: string | null): Request => {
   const baseKey = createCacheKey(request);
-  if (!cacheVersion) return baseKey;
+  const userCity = (request.headers.get("x-user-city") || "").trim().toLowerCase();
+  if (!cacheVersion && !userCity) return baseKey;
   const url = new URL(baseKey.url);
-  url.searchParams.set("_cv", cacheVersion);
+  if (cacheVersion) url.searchParams.set("_cv", cacheVersion);
+  if (userCity) url.searchParams.set("_city", userCity);
   return new Request(url.toString(), {
     method: baseKey.method,
     headers: baseKey.headers,

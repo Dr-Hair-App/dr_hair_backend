@@ -3,8 +3,64 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createApp } from '../src/app.js';
 import { store } from '../src/shared/database/store.js';
+import { ListCategoriesUseCase } from '../src/modules/categories/application/ListCategoriesUseCase.js';
+import { setWorkerBindings, clearDatabaseBinding } from '../src/shared/database/runtime.js';
+import { bumpCatalogCacheVersion } from '../src/shared/cache/catalog-cache-version.js';
 
 describe('Categories Endpoints', () => {
+  it('loads only the requested category data for a typed request', async () => {
+    const calls = [];
+    const useCase = new ListCategoriesUseCase({
+      categoryRepository: {
+        async list({ type }) {
+          calls.push(type);
+          return [];
+        },
+      },
+    });
+
+    const result = await useCase.execute({ type: 'services' });
+
+    assert.deepEqual(result, { services: [] });
+    assert.deepEqual(calls, ['services']);
+  });
+
+  it('reads published videos once when building video categories', async () => {
+    const useCase = new ListCategoriesUseCase({
+      categoryRepository: {
+        async list() {
+          return [{ id: 'cat_video_hair_fall', name: 'Hair Fall', slug: 'hair-fall', type: 'video' }];
+        },
+      },
+    });
+    let videoReads = 0;
+    useCase._getPublishedVideos = async () => {
+      videoReads += 1;
+      return [{ category: 'Hair Fall', tag: 'Hair Fall' }];
+    };
+
+    const result = await useCase.execute({ type: 'video' });
+
+    assert.equal(videoReads, 1);
+    assert.equal(result.videos[0].item_count, 1);
+    assert.equal(result.videos[1].item_count, 1);
+  });
+
+  it('caches Worker category responses briefly and invalidates them when catalog data changes', async () => {
+    setWorkerBindings({ DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) } });
+    const useCase = new ListCategoriesUseCase({ categoryRepository: { async list() { return []; } } });
+    let reads = 0;
+    useCase._executeUncached = async () => ({ value: ++reads });
+    try {
+      assert.deepEqual(await useCase.execute({ type: 'services' }), { value: 1 });
+      assert.deepEqual(await useCase.execute({ type: 'services' }), { value: 1 });
+      await bumpCatalogCacheVersion({ async put() {} });
+      assert.deepEqual(await useCase.execute({ type: 'services' }), { value: 2 });
+    } finally {
+      clearDatabaseBinding();
+    }
+  });
+
   it('returns all platform categories from /api/v1/categories', async () => {
     const { app } = createApp();
     const server = http.createServer(app);

@@ -5,6 +5,7 @@ import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { HairTestModel, HairTestDraftModel, nextId } from '../../../shared/database/models.js';
 import { BadRequestError, NotFoundError } from '../../../shared/errors/index.js';
 import { formatPatientCode } from '../../../shared/utils/patient-code.js';
+import { getDatabaseBinding } from '../../../shared/database/runtime.js';
 
 const VALID_TRANSITIONS = {
   draft: ['submitted', 'archived'],
@@ -109,14 +110,18 @@ export class HairTestRepository extends IHairTestRepository {
     return toHairTest(store.hairTests.find((item) => item.userId === numericId && item.submission_key === submissionKey));
   }
 
-  async findByUserId(userId, { includeArchived = false } = {}) {
+  async findByUserId(userId, { includeArchived = false, limit } = {}) {
     const numericId = parseInt(userId, 10);
     const statusFilter = includeArchived ? { $ne: 'draft' } : { $nin: ['draft', 'archived'] };
     if (isDatabaseConnected()) {
-      const records = await HairTestModel.find({ userId: numericId, status: statusFilter }).sort({ created_at: -1 }).lean();
+      let query = HairTestModel.find({ userId: numericId, status: statusFilter }).sort({ created_at: -1 });
+      if (Number.isInteger(limit) && limit > 0) query = query.limit(limit);
+      const records = await query.lean();
       return records.map(toHairTest);
     }
-    const tests = store.hairTests.filter((t) => t.userId === numericId && t.status !== 'draft' && (includeArchived || t.status !== 'archived'));
+    let tests = store.hairTests.filter((t) => t.userId === numericId && t.status !== 'draft' && (includeArchived || t.status !== 'archived'));
+    tests.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    if (Number.isInteger(limit) && limit > 0) tests = tests.slice(0, limit);
     return tests.map((t) => new HairTest(t));
   }
 
@@ -494,15 +499,20 @@ export class HairTestRepository extends IHairTestRepository {
 
   async getStatusSummary() {
     if (isDatabaseConnected()) {
-      const counts = await HairTestModel.aggregate([
-        { $match: { status: { $ne: 'draft' } } },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]);
-      const result = { total: 0, submitted: 0, under_review: 0, reviewed: 0, archived: 0 };
-      for (const c of counts) {
-        const key = String(c._id).toLowerCase();
-        if (result[key] !== undefined) result[key] = c.count;
-        result.total += c.count;
+      const queryResult = await getDatabaseBinding().prepare(`
+        SELECT json_extract(payload, '$.status') AS status, COUNT(*) AS count
+        FROM hair_tests
+        WHERE (json_type(payload, '$.status') IS NULL
+            OR json_type(payload, '$.status') = 'null'
+            OR json_extract(payload, '$.status') <> 'draft')
+        GROUP BY json_extract(payload, '$.status')
+      `).all();
+      const result = { total: 0, pending: 0, submitted: 0, under_review: 0, reviewed: 0, archived: 0 };
+      for (const row of queryResult?.results || []) {
+        const count = Number(row.count || 0);
+        const key = String(row.status).toLowerCase();
+        if (result[key] !== undefined) result[key] = count;
+        result.total += count;
       }
       return result;
     }
@@ -510,6 +520,7 @@ export class HairTestRepository extends IHairTestRepository {
     const nonDraft = (store.hairTests || []).filter((record) => record.status !== 'draft');
     return {
       total: nonDraft.length,
+      pending: nonDraft.filter((r) => r.status === 'pending' || r.status === 'Pending').length,
       submitted: nonDraft.filter((r) => r.status === 'submitted' || r.status === 'Submitted').length,
       under_review: nonDraft.filter((r) => r.status === 'under_review' || r.status === 'Review').length,
       reviewed: nonDraft.filter((r) => r.status === 'reviewed' || r.status === 'Reviewed').length,

@@ -59,6 +59,32 @@ test('D1Model treats undefined optional comparisons as missing or null without b
   }
 });
 
+test('D1Model applies simple inclusion projections in SQL before returning payload rows', async () => {
+  let capturedSql = '';
+  const database = {
+    prepare(sql) {
+      capturedSql = sql;
+      return {
+        bind() {
+          return { all: async () => ({ results: [{ payload: JSON.stringify({ _id: 'row-1', id: 7, name: 'Synthetic' }) }] }) };
+        },
+      };
+    },
+  };
+  setDatabaseBinding(database);
+  try {
+    const rows = await new D1Model('users').find({ role: 'user' }).select('id name').lean();
+    assert.deepEqual(rows.map(({ _id, id, name, secret }) => ({ _id, id, name, secret })), [
+      { _id: 'row-1', id: 7, name: 'Synthetic', secret: undefined },
+    ]);
+    assert.match(capturedSql, /SELECT json_remove\(json_object\(/);
+    assert.match(capturedSql, /json_extract\(payload, '\$\.name'\)/);
+    assert.doesNotMatch(capturedSql, /SELECT payload FROM/);
+  } finally {
+    clearDatabaseBinding();
+  }
+});
+
 test('D1Model supports lean() on update and delete mutation queries', async () => {
   clearDatabaseBinding();
   const model = new D1Model('products');

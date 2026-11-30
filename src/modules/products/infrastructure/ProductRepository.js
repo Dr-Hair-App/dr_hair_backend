@@ -162,18 +162,65 @@ export class ProductRepository extends IProductRepository {
     };
   }
 
+  async getDashboardMetrics() {
+    if (isDatabaseConnected()) {
+      const row = await getDatabaseBinding().prepare(`
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN CAST(COALESCE(
+            NULLIF(json_extract(payload, '$.stock'), 0),
+            NULLIF(json_extract(payload, '$.inventory_count'), 0),
+            0
+          ) AS REAL) < 10 THEN 1 ELSE 0 END), 0) AS low_stock
+        FROM products
+        WHERE json_extract(payload, '$.status') = 'active'
+      `).first();
+      return { total: Number(row?.total || 0), lowStock: Number(row?.low_stock || 0) };
+    }
+    const activeProducts = (Array.isArray(store.products) ? store.products : [])
+      .filter((product) => product.status?.toLowerCase() === 'active');
+    return {
+      total: activeProducts.length,
+      lowStock: activeProducts.filter((product) => (product.stock || product.inventory_count || 0) < 10).length,
+    };
+  }
+
   async findById(id) {
     if (!id) return null;
     const cleanId = String(id).trim();
 
     if (isDatabaseConnected()) {
-      return ProductModel.findOne({
-        $or: [{ id: cleanId }, { sku: cleanId }, { _id: cleanId.match(/^[0-9a-fA-F]{24}$/) ? cleanId : null }],
-      }).lean();
+      const row = await getDatabaseBinding().prepare(
+        `SELECT payload FROM "products" WHERE json_extract(payload, '$.id') = ? OR json_extract(payload, '$.sku') = ? OR row_key = ? LIMIT 1`,
+      ).bind(cleanId, cleanId, cleanId).first();
+      return row?.payload ? JSON.parse(row.payload) : null;
     }
 
     if (!Array.isArray(store.products)) store.products = [];
     return store.products.find((p) => String(p.id) === cleanId || String(p.sku) === cleanId) || null;
+  }
+
+  async findByIds(ids = []) {
+    const cleanIds = [...new Set((Array.isArray(ids) ? ids : [])
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean))];
+    if (!cleanIds.length) return [];
+
+    if (isDatabaseConnected()) {
+      const placeholders = cleanIds.map(() => '?').join(', ');
+      const result = await getDatabaseBinding().prepare(
+        `SELECT payload FROM "products" WHERE json_extract(payload, '$.id') IN (${placeholders}) OR json_extract(payload, '$.sku') IN (${placeholders}) OR row_key IN (${placeholders})`,
+      ).bind(...cleanIds, ...cleanIds, ...cleanIds).all();
+      return (result?.results || []).map((row) => JSON.parse(row.payload));
+    }
+
+    const requested = new Set(cleanIds);
+    if (!Array.isArray(store.products)) store.products = [];
+    return store.products.filter((product) =>
+      requested.has(String(product.id ?? '')) ||
+      requested.has(String(product.sku ?? '')) ||
+      requested.has(String(product._id ?? ''))
+    );
   }
 
   async getById(id) {

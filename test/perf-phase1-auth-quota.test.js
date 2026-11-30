@@ -10,6 +10,7 @@ import { clearDatabaseBinding, setWorkerBindings } from '../src/shared/database/
 import { PatientClinicalController } from '../src/modules/patient/presentation/patient-clinical.controller.js';
 import { FeatureFlagRepository } from '../src/modules/admin/infrastructure/FeatureFlagRepository.js';
 import { store } from '../src/shared/database/store.js';
+import { clearAuthenticatedUserCache } from '../src/shared/middlewares/auth-user-cache.js';
 
 const makeRes = () => ({
   statusCode: 200,
@@ -30,6 +31,7 @@ test('authenticateToken runs session and user lookups concurrently in Promise.al
   const events = [];
   let releaseSession;
   let releaseUser;
+  clearAuthenticatedUserCache();
 
   TokenService.verifyToken = () => ({ id: 42, role: 'user', sessionId: 'sess-1' });
   SessionRepository.prototype.findActive = () => new Promise((resolve) => {
@@ -59,6 +61,40 @@ test('authenticateToken runs session and user lookups concurrently in Promise.al
     TokenService.verifyToken = origVerify;
     SessionRepository.prototype.findActive = origFindActive;
     UserRepository.prototype.findById = origFindUser;
+    clearAuthenticatedUserCache();
+  }
+});
+
+test('authenticateToken reuses the short-lived patient lookup while rechecking session state', async () => {
+  const origVerify = TokenService.verifyToken;
+  const origFindActive = SessionRepository.prototype.findActive;
+  const origFindUser = UserRepository.prototype.findById;
+  let sessionReads = 0;
+  let userReads = 0;
+  const userId = 781234;
+  clearAuthenticatedUserCache();
+  TokenService.verifyToken = () => ({ id: userId, role: 'user', sessionId: 'micro-cache-session' });
+  SessionRepository.prototype.findActive = async () => { sessionReads += 1; return { active: true }; };
+  UserRepository.prototype.findById = async () => {
+    userReads += 1;
+    return { id: userId, name: 'Test User', phone: '0000000000', status: 'active', is_blocked: false };
+  };
+
+  try {
+    for (let index = 0; index < 2; index += 1) {
+      const req = { headers: { authorization: 'Bearer test-user-cache-token' } };
+      let nextErr;
+      await authenticateToken(req, makeRes(), (err) => { nextErr = err; });
+      assert.equal(nextErr, undefined);
+      assert.equal(req._loadedUser.id, userId);
+    }
+    assert.equal(sessionReads, 2);
+    assert.equal(userReads, 1);
+  } finally {
+    TokenService.verifyToken = origVerify;
+    SessionRepository.prototype.findActive = origFindActive;
+    UserRepository.prototype.findById = origFindUser;
+    clearAuthenticatedUserCache();
   }
 });
 

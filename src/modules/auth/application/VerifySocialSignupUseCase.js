@@ -76,6 +76,12 @@ export class VerifySocialSignupUseCase {
       if (!currentProviders.includes(decoded.provider)) {
         updatePayload.authProviders = [...currentProviders, decoded.provider];
       }
+      if ((!existingPhone.name || existingPhone.name === 'Patient') && decoded.name && decoded.name !== 'Patient') {
+        updatePayload.name = decoded.name;
+      }
+      if (!existingPhone.profile_url && decoded.picture) {
+        updatePayload.profile_url = decoded.picture;
+      }
       if (existingPhone.age == null && decoded.age != null) {
         updatePayload.age = decoded.age;
       }
@@ -88,6 +94,7 @@ export class VerifySocialSignupUseCase {
         name: decoded.name || 'Patient',
         email: decoded.email || undefined,
         phone: cleanPhone,
+        profile_url: decoded.picture || undefined,
         authProviders: [decoded.provider],
         platform: 'app',
       };

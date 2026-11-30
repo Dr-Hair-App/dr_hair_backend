@@ -394,7 +394,7 @@ export class AuthController {
   getSession = async (req, res, next) => {
     try {
       const user = req.user?.id
-        ? await this.userRepository.findById(req.user.id)
+        ? (req._loadedUser ? await this.userRepository.findById(req.user.id, { loadedUser: req._loadedUser }) : await this.userRepository.findById(req.user.id))
         : null;
 
       let hasCompletedAssessment = false;

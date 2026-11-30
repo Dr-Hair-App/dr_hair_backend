@@ -1,11 +1,3 @@
-import {
-  ClinicalReportModel,
-  HairTestModel,
-  ProductModel,
-  ProgressCheckInModel,
-  UserModel,
-  VideoModel,
-} from '../../../shared/database/models.js';
 import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { getDatabaseBinding } from '../../../shared/database/runtime.js';
 import { store } from '../../../shared/database/store.js';
@@ -21,31 +13,42 @@ export class MediaReferenceRepository {
     const candidateUrls = productMediaUrls(publicId);
     if (isDatabaseConnected()) {
       const database = getDatabaseBinding();
-      const [imageArrayReference, ...references] = await Promise.all([
-        database?.prepare(`
-          SELECT 1 FROM products
-          WHERE EXISTS (
-            SELECT 1 FROM json_each(products.payload, '$.images') AS image
-            WHERE image.value IN (${candidateUrls.map(() => '?').join(', ')})
+      const row = await database?.prepare(`
+        SELECT CASE WHEN
+          EXISTS (
+            SELECT 1 FROM products
+            WHERE EXISTS (
+              SELECT 1 FROM json_each(products.payload, '$.images') AS image
+              WHERE image.value IN (${candidateUrls.map(() => '?').join(', ')})
+            )
+            OR EXISTS (
+              SELECT 1 FROM json_tree(products.payload, '$.media') AS media_value
+              WHERE media_value.value IN (${[publicId, ...candidateUrls].map(() => '?').join(', ')})
+            )
           )
           OR EXISTS (
-            SELECT 1 FROM json_tree(products.payload, '$.media') AS media_value
-            WHERE media_value.value IN (${[publicId, ...candidateUrls].map(() => '?').join(', ')})
+            SELECT 1 FROM hair_tests, json_each(hair_tests.payload, '$.scalp_photos') AS photo
+            WHERE json_extract(photo.value, '$.file_name') = ?
           )
-          LIMIT 1
-        `).bind(...candidateUrls, publicId, ...candidateUrls).first(),
-        HairTestModel.exists({ 'scalp_photos.file_name': publicId }),
-        ProgressCheckInModel.exists({ 'photos.public_id': publicId }),
-        ClinicalReportModel.exists({ public_id: publicId }),
-        VideoModel.exists({ public_id: publicId }),
-        UserModel.exists({ profile_url: { $in: candidateUrls } }),
-        ProductModel.exists({ 'media.public_id': publicId }),
-        ProductModel.exists({ 'media.publicId': publicId }),
-        ProductModel.exists({ 'media.asset_id': publicId }),
-        ProductModel.exists({ 'media.name': publicId }),
-        ProductModel.exists({ 'media.url': { $in: candidateUrls } }),
-      ]);
-      return Boolean(imageArrayReference) || references.some(Boolean);
+          OR EXISTS (
+            SELECT 1 FROM patient_progress_checkins, json_each(patient_progress_checkins.payload, '$.photos') AS photo
+            WHERE json_extract(photo.value, '$.public_id') = ?
+          )
+          OR EXISTS (SELECT 1 FROM clinical_reports WHERE json_extract(payload, '$.public_id') = ?)
+          OR EXISTS (SELECT 1 FROM videos WHERE json_extract(payload, '$.public_id') = ?)
+          OR EXISTS (SELECT 1 FROM users WHERE json_extract(payload, '$.profile_url') IN (${candidateUrls.map(() => '?').join(', ')}))
+        THEN 1 ELSE 0 END AS referenced
+      `).bind(
+        ...candidateUrls,
+        publicId,
+        ...candidateUrls,
+        publicId,
+        publicId,
+        publicId,
+        publicId,
+        ...candidateUrls,
+      ).first();
+      return Boolean(row?.referenced);
     }
     return store.hairTests.some((item) => item.scalp_photos?.some((photo) => photo.file_name === publicId))
       || store.progressCheckIns.some((item) => item.photos?.some((photo) => photo.public_id === publicId))

@@ -27,6 +27,7 @@ export class SocialAuthUseCase {
     let cleanProviderId = typeof providerId === 'string' ? providerId.trim() : '';
     let cleanEmail = email ? String(email).trim().toLowerCase() : null;
     let cleanName = name ? String(name).trim() : 'Patient';
+    let cleanPicture = null;
 
     const cleanAge = (typeof age === 'number' && Number.isFinite(age) && age >= 1 && age <= 120)
       ? Math.round(age)
@@ -56,6 +57,9 @@ export class SocialAuthUseCase {
         cleanProviderId = claims.sub;
         cleanEmail = claims.email.trim().toLowerCase();
         cleanName = claims.name?.trim() || 'Patient';
+        cleanPicture = typeof claims.picture === 'string' && claims.picture.trim().startsWith('https://')
+          ? claims.picture.trim()
+          : null;
       } catch (_) {
         throw new BadRequestError('Google sign-in token is invalid or expired.', null, 'INVALID_GOOGLE_ID_TOKEN');
       }
@@ -78,6 +82,8 @@ export class SocialAuthUseCase {
         };
         if (cleanProvider === 'google' && !user.googleId) updatePayload.googleId = cleanProviderId;
         if (cleanProvider === 'apple' && !user.appleId) updatePayload.appleId = cleanProviderId;
+        if ((!user.name || user.name === 'Patient') && cleanName && cleanName !== 'Patient') updatePayload.name = cleanName;
+        if (!user.profile_url && cleanPicture) updatePayload.profile_url = cleanPicture;
         if (user.age == null && cleanAge != null) updatePayload.age = cleanAge;
         if (!user.gender && cleanGender != null) updatePayload.gender = cleanGender;
         await this.userRepository.update(user.id, updatePayload).catch(() => {});
@@ -92,10 +98,17 @@ export class SocialAuthUseCase {
         );
       }
 
-      if ((user.age == null && cleanAge != null) || (!user.gender && cleanGender != null)) {
+      const needsProfileSync =
+        (user.age == null && cleanAge != null) ||
+        (!user.gender && cleanGender != null) ||
+        ((!user.name || user.name === 'Patient') && cleanName && cleanName !== 'Patient') ||
+        (!user.profile_url && cleanPicture);
+      if (needsProfileSync) {
         const profileUpdate = {};
         if (user.age == null && cleanAge != null) profileUpdate.age = cleanAge;
         if (!user.gender && cleanGender != null) profileUpdate.gender = cleanGender;
+        if ((!user.name || user.name === 'Patient') && cleanName && cleanName !== 'Patient') profileUpdate.name = cleanName;
+        if (!user.profile_url && cleanPicture) profileUpdate.profile_url = cleanPicture;
         user = await this.userRepository.update(user.id, profileUpdate).catch(() => user);
       }
 
@@ -137,6 +150,7 @@ export class SocialAuthUseCase {
         providerId: cleanProviderId,
         email: cleanEmail,
         name: cleanName,
+        picture: cleanPicture,
         age: cleanAge,
         gender: cleanGender,
       },
@@ -150,6 +164,7 @@ export class SocialAuthUseCase {
       temp_token: tempToken,
       email: cleanEmail,
       name: cleanName,
+      profile_url: cleanPicture,
       provider: cleanProvider,
     };
   }

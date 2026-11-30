@@ -4,6 +4,7 @@ import { SessionRepository } from '../../modules/auth/infrastructure/SessionRepo
 import { AdminAccountRepository } from '../../modules/admin/infrastructure/AdminAccountRepository.js';
 import { UserRepository } from '../../modules/users/infrastructure/UserRepository.js';
 import { getEffectivePermissions } from '../utils/admin-permissions.js';
+import { cacheAuthenticatedUser, getCachedAuthenticatedUser } from './auth-user-cache.js';
 
 const sessionRepository = new SessionRepository();
 const adminAccountRepository = new AdminAccountRepository();
@@ -31,12 +32,17 @@ export const authenticateToken = async (req, res, next) => {
   const isAdminLookup = decoded.role === 'admin' && (decoded.email || decoded.login);
   const isUserLookup = decoded.role === 'user' && decoded.id;
   const adminLogin = isAdminLookup ? (decoded.email || decoded.login) : null;
+  const cachedUser = isUserLookup ? getCachedAuthenticatedUser(decoded.id) : null;
 
   const [session, account, user] = await Promise.all([
     decoded.sessionId ? sessionRepository.findActive(decoded.sessionId) : Promise.resolve(true),
     isAdminLookup ? adminAccountRepository.findByLogin(adminLogin) : Promise.resolve(null),
-    isUserLookup ? userRepository.findById(decoded.id) : Promise.resolve(null),
+    isUserLookup ? Promise.resolve(cachedUser || userRepository.findById(decoded.id)) : Promise.resolve(null),
   ]);
+
+  // Session state is deliberately checked on every request so logout/revocation
+  // takes effect immediately. Only the patient profile lookup is micro-cached.
+  if (isUserLookup && user && !cachedUser) cacheAuthenticatedUser(user);
 
   // Check if session has been explicitly revoked
   if (decoded.sessionId && !session) {
@@ -79,6 +85,7 @@ export const authenticateToken = async (req, res, next) => {
       name: decoded.name || user.name,
       patient_code: decoded.patient_code || user.patient_code,
     };
+    req._loadedUser = user;
     return next();
   }
 

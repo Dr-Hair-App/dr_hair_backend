@@ -1,7 +1,17 @@
 import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { ProductModel, VideoModel } from '../../../shared/database/models.js';
 import { store } from '../../../shared/database/store.js';
+import { getWorkerBindings } from '../../../shared/database/runtime.js';
+import { registerCatalogCacheInvalidator } from '../../../shared/cache/catalog-cache-version.js';
 import { CategoryRepository } from '../infrastructure/CategoryRepository.js';
+
+const CATEGORY_CACHE_TTL_MS = 10_000;
+const CATEGORY_CACHE_MAX_ENTRIES = 5;
+const categoryResponseCache = new Map();
+const cloneResponse = (value) => JSON.parse(JSON.stringify(value));
+
+const invalidateCategoryResponseCache = () => categoryResponseCache.clear();
+registerCatalogCacheInvalidator(invalidateCategoryResponseCache);
 
 export class ListCategoriesUseCase {
   constructor({ productRepository, videoRepository, categoryRepository } = {}) {
@@ -11,28 +21,62 @@ export class ListCategoriesUseCase {
   }
 
   async execute({ type } = {}) {
-    const productCategories = await this._getProductCategories();
-    const videoCounts = await this._getVideoCounts();
-    const videoCategories = await this._getVideoCategories(videoCounts);
-
-    const serviceCategories = await this.categoryRepository.list({ type: 'services', status: 'active' });
-
-    const clinicalConcerns = await this.categoryRepository.list({ type: 'concerns', status: 'active' });
-
     const normalizedType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+    const key = normalizedType || 'all';
+    // This cache is isolate-local and only enabled when a Worker binding is
+    // present. Mutations invalidate it via bumpCatalogCacheVersion().
+    const workerCacheEnabled = Boolean(getWorkerBindings());
+    if (workerCacheEnabled) {
+      const cached = categoryResponseCache.get(key);
+      if (cached && cached.expiresAt > Date.now()) return cloneResponse(cached.value);
+      if (cached) categoryResponseCache.delete(key);
+    }
+
+    const response = await this._executeUncached(normalizedType);
+    if (workerCacheEnabled) {
+      if (categoryResponseCache.size >= CATEGORY_CACHE_MAX_ENTRIES) {
+        const now = Date.now();
+        for (const [cacheKey, entry] of categoryResponseCache) {
+          if (entry.expiresAt <= now) categoryResponseCache.delete(cacheKey);
+          if (categoryResponseCache.size < CATEGORY_CACHE_MAX_ENTRIES) break;
+        }
+        if (categoryResponseCache.size >= CATEGORY_CACHE_MAX_ENTRIES) {
+          categoryResponseCache.delete(categoryResponseCache.keys().next().value);
+        }
+      }
+      categoryResponseCache.set(key, {
+        value: cloneResponse(response),
+        expiresAt: Date.now() + CATEGORY_CACHE_TTL_MS,
+      });
+    }
+    return response;
+  }
+
+  async _executeUncached(normalizedType) {
 
     if (normalizedType === 'products' || normalizedType === 'product') {
-      return { products: productCategories };
+      return { products: await this._getProductCategories() };
     }
     if (normalizedType === 'videos' || normalizedType === 'video') {
-      return { videos: videoCategories };
+      return { videos: await this._getVideoCategories() };
     }
     if (normalizedType === 'services' || normalizedType === 'service') {
-      return { services: serviceCategories };
+      return {
+        services: await this.categoryRepository.list({ type: 'services', status: 'active' }),
+      };
     }
     if (normalizedType === 'concerns' || normalizedType === 'concern') {
-      return { concerns: clinicalConcerns };
+      return {
+        concerns: await this.categoryRepository.list({ type: 'concerns', status: 'active' }),
+      };
     }
+
+    const [productCategories, videoCategories, serviceCategories, clinicalConcerns] = await Promise.all([
+      this._getProductCategories(),
+      this._getVideoCategories(),
+      this.categoryRepository.list({ type: 'services', status: 'active' }),
+      this.categoryRepository.list({ type: 'concerns', status: 'active' }),
+    ]);
 
     return {
       products: productCategories,
@@ -88,48 +132,37 @@ export class ListCategoriesUseCase {
     ];
   }
 
-  async _getVideoCounts() {
-    const counts = { total: 0 };
-
-    const countVideos = (videos) => {
-      counts.total = videos.length;
-      for (const video of videos) {
-        const category = String(video.category || '').trim();
-        if (!category) continue;
-        const key = category.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-        if (key) counts[key] = (counts[key] || 0) + 1;
-      }
-    };
-
+  async _getPublishedVideos() {
     try {
       if (isDatabaseConnected()) {
-        const publishedVideos = await VideoModel.find({ status: 'published' }).select('category tag author_name').lean();
-        countVideos(publishedVideos);
-        return counts;
+        return await VideoModel.find({ status: 'published' }).select('category tag author_name').lean();
       }
+      return Array.isArray(store.videos) ? store.videos.filter((video) => video.status === 'published') : [];
+    } catch (_) {
+      return [];
+    }
+  }
 
-      // Memory store fallback
-      const videos = Array.isArray(store.videos) ? store.videos.filter((v) => v.status === 'published') : [];
-      countVideos(videos);
-    } catch (_) {}
+  _getVideoCounts(publishedVideos = []) {
+    const counts = { total: 0 };
+    counts.total = publishedVideos.length;
+    for (const video of publishedVideos) {
+      const category = String(video.category || '').trim();
+      if (!category) continue;
+      const key = category.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      if (key) counts[key] = (counts[key] || 0) + 1;
+    }
 
     return counts;
   }
 
-  async _getVideoCategories(videoCounts = {}) {
-    let storedCategories = [];
-    try {
-      storedCategories = await this.categoryRepository.list({ type: 'video', status: 'active' });
-    } catch (_) {}
-
-    let publishedVideos = [];
-    try {
-      if (isDatabaseConnected()) {
-        publishedVideos = await VideoModel.find({ status: 'published' }).select('category tag author_name').lean();
-      } else {
-        publishedVideos = Array.isArray(store.videos) ? store.videos.filter((v) => v.status === 'published') : [];
-      }
-    } catch (_) {}
+  async _getVideoCategories() {
+    const [storedCategoriesResult, publishedVideos] = await Promise.all([
+      this.categoryRepository.list({ type: 'video', status: 'active' }).catch(() => []),
+      this._getPublishedVideos(),
+    ]);
+    const storedCategories = [...storedCategoriesResult];
+    const videoCounts = this._getVideoCounts(publishedVideos);
 
     const knownSlugs = new Set(storedCategories.map((c) => (c.slug || '').toLowerCase()));
     const knownNames = new Set(storedCategories.map((c) => (c.name || '').toLowerCase()));

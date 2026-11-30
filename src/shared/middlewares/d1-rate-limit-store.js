@@ -1,4 +1,6 @@
 import { RateLimitCounterModel } from '../database/models.js';
+import { getDatabaseBinding } from '../database/runtime.js';
+import { createHash } from 'node:crypto';
 
 const MAX_BLOCKED_CACHE_SIZE = 1000;
 
@@ -86,6 +88,46 @@ export class D1RateLimitStore {
     }
     try {
       const now = new Date();
+      const database = getDatabaseBinding();
+      if (database) {
+        const nowIso = now.toISOString();
+        const resetTime = new Date(now.getTime() + this.windowMs).toISOString();
+        const rowKey = `rate:${createHash('sha256').update(storageKey).digest('hex')}`;
+        const payload = JSON.stringify({
+          _id: rowKey,
+          key: storageKey,
+          totalHits: 1,
+          resetTime,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+        const row = await database.prepare(`
+          INSERT INTO "rate_limit_counters" (row_key, payload)
+          VALUES (?, ?)
+          ON CONFLICT DO UPDATE SET payload = json_set(
+            payload,
+            '$.totalHits', CASE
+              WHEN json_extract(payload, '$.resetTime') > ?
+                THEN CAST(COALESCE(json_extract(payload, '$.totalHits'), 0) AS INTEGER) + 1
+              ELSE 1
+            END,
+            '$.resetTime', CASE
+              WHEN json_extract(payload, '$.resetTime') > ?
+                THEN json_extract(payload, '$.resetTime')
+              ELSE ?
+            END,
+            '$.updated_at', ?
+          )
+          RETURNING payload
+        `).bind(rowKey, payload, nowIso, nowIso, resetTime, nowIso).first();
+        const result = row?.payload ? JSON.parse(row.payload) : null;
+        if (!result) throw new Error('D1 rate limit upsert returned no counter.');
+        return this._cacheIfBlocked(storageKey, {
+          totalHits: Number(result.totalHits),
+          resetTime: new Date(result.resetTime),
+        });
+      }
+
       const active = await RateLimitCounterModel.findOneAndUpdate(
         { key: storageKey, resetTime: { $gt: now } },
         { $inc: { totalHits: 1 } },

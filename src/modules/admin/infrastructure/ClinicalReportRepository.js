@@ -1,6 +1,7 @@
 import { ClinicalReportModel } from '../../../shared/database/models.js';
 import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { store } from '../../../shared/database/store.js';
+import { getDatabaseBinding } from '../../../shared/database/runtime.js';
 
 export class ClinicalReportRepository {
   async create(report) {
@@ -23,11 +24,25 @@ export class ClinicalReportRepository {
     return store.clinicalReports.filter((report) => Number(report.userId) === Number(userId) && !report.deleted_at);
   }
 
-  async listSharedByUserId(userId) {
+  async listSharedByUserId(userId, { limit } = {}) {
     if (isDatabaseConnected()) {
-      return ClinicalReportModel.find({ userId: Number(userId), visibility: 'Shared', scanning_status: 'clean', deleted_at: null }).sort({ created_at: -1 }).lean();
+      let query = ClinicalReportModel.find({ userId: Number(userId), visibility: 'Shared', scanning_status: 'clean', deleted_at: null }).sort({ created_at: -1 });
+      if (Number.isInteger(limit) && limit > 0) query = query.limit(limit);
+      return query.lean();
     }
-    return store.clinicalReports.filter((report) => Number(report.userId) === Number(userId) && report.visibility === 'Shared' && report.scanning_status === 'clean' && !report.deleted_at);
+    let reports = store.clinicalReports
+      .filter((report) => Number(report.userId) === Number(userId) && report.visibility === 'Shared' && report.scanning_status === 'clean' && !report.deleted_at)
+      .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    if (Number.isInteger(limit) && limit > 0) reports = reports.slice(0, limit);
+    return reports;
+  }
+
+  async countSharedByUserId(userId) {
+    const filter = { userId: Number(userId), visibility: 'Shared', scanning_status: 'clean', deleted_at: null };
+    if (isDatabaseConnected()) return ClinicalReportModel.countDocuments(filter);
+    return store.clinicalReports.filter((report) =>
+      Number(report.userId) === Number(userId) && report.visibility === 'Shared' && report.scanning_status === 'clean' && !report.deleted_at,
+    ).length;
   }
 
   async listArchivedByUserId(userId) {
@@ -142,5 +157,24 @@ export class ClinicalReportRepository {
       return ClinicalReportModel.find({ deleted_at: null }).sort({ created_at: -1 }).lean();
     }
     return store.clinicalReports.filter((report) => !report.deleted_at);
+  }
+
+  async getDashboardMetrics() {
+    if (isDatabaseConnected()) {
+      const row = await getDatabaseBinding().prepare(`
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(CASE WHEN json_extract(payload, '$.visibility') = 'Shared' THEN 1 ELSE 0 END), 0) AS shared
+        FROM clinical_reports
+        WHERE json_type(payload, '$.deleted_at') IS NULL
+           OR json_type(payload, '$.deleted_at') = 'null'
+      `).first();
+      return { total: Number(row?.total || 0), shared: Number(row?.shared || 0) };
+    }
+    const records = store.clinicalReports.filter((report) => !report.deleted_at);
+    return {
+      total: records.length,
+      shared: records.filter((report) => report.visibility === 'Shared').length,
+    };
   }
 }

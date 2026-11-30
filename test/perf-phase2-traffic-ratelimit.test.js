@@ -6,6 +6,7 @@ import { patientApiTraceMiddleware } from '../src/shared/middlewares/patient-api
 import { adminApiTraceMiddleware } from '../src/shared/middlewares/admin-api-trace.middleware.js';
 import { D1RateLimitStore } from '../src/shared/middlewares/d1-rate-limit-store.js';
 import { RateLimitCounterModel } from '../src/shared/database/models.js';
+import { clearDatabaseBinding, setWorkerBindings } from '../src/shared/database/runtime.js';
 
 function createResponse(statusCode = 200) {
   const emitter = new EventEmitter();
@@ -184,5 +185,53 @@ test('D1RateLimitStore caches already-blocked keys within reset window to avoid 
     RateLimitCounterModel.findOne = originalFindOne;
     RateLimitCounterModel.updateOne = originalUpdateOne;
     RateLimitCounterModel.deleteOne = originalDeleteOne;
+  }
+});
+
+test('D1RateLimitStore increments a counter through one atomic D1 upsert', async () => {
+  const statements = [];
+  let payload = null;
+  const DB = {
+    prepare(sql) {
+      const statement = {
+        sql,
+        args: [],
+        bind(...args) { this.args = args; return this; },
+        async first() {
+          statements.push({ sql: this.sql, args: this.args });
+          const [rowKey, initialPayload, activeNow, activeNowAgain, resetTime, updatedAt] = this.args;
+          if (!payload) {
+            payload = JSON.parse(initialPayload);
+            payload._id = rowKey;
+          } else if (payload.resetTime > activeNow) {
+            payload.totalHits += 1;
+            payload.updated_at = updatedAt;
+          } else {
+            payload.totalHits = 1;
+            payload.resetTime = resetTime;
+            payload.updated_at = updatedAt;
+          }
+          assert.equal(activeNowAgain, activeNow);
+          return { payload: JSON.stringify(payload) };
+        },
+      };
+      return statement;
+    },
+  };
+  setWorkerBindings({ DB });
+
+  try {
+    const store = new D1RateLimitStore('atomic-test');
+    store.init({ windowMs: 60_000, limit: 10 });
+    const first = await store.increment('patient-key');
+    const second = await store.increment('patient-key');
+
+    assert.equal(first.totalHits, 1);
+    assert.equal(second.totalHits, 2);
+    assert.equal(statements.length, 2);
+    assert.match(statements[0].sql, /INSERT INTO "rate_limit_counters"[\s\S]*ON CONFLICT DO UPDATE[\s\S]*RETURNING payload/);
+    assert.equal(statements[0].args.length, 6);
+  } finally {
+    clearDatabaseBinding();
   }
 });

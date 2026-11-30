@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sendSuccess } from '../../../shared/utils/response.js';
 import { sendPushNotification } from '../../notifications/infrastructure/FirebaseAdminMessaging.js';
 import { clinicDateTimeParts, isValidTimeZone } from '../domain/clinic-time.js';
+import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
 
 const appointmentStatuses = ['Requested', 'Confirmed', 'Arrived', 'In Consultation', 'Completed', 'Cancelled', 'No show'];
 const clinicWeekdayNumbers = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
@@ -279,6 +280,7 @@ export class AppointmentController {
         },
         updatedBy: actor,
       });
+      await bumpCatalogCacheVersion();
       this._cachedSchedule = null;
       this._cachedScheduleAt = 0;
       this.invalidateAvailabilityCache();
@@ -364,6 +366,7 @@ export class AppointmentController {
         },
         updatedBy: actor,
       });
+      await bumpCatalogCacheVersion();
 
       this._cachedBilling = null;
       this._cachedBillingAt = 0;
@@ -422,7 +425,7 @@ export class AppointmentController {
         throw new BadRequestError('Consultation fee is ₹0 or online payment is not required.');
       }
 
-      const patient = await this.userRepository.findById(req.user.id);
+      const patient = req._loadedUser || await this.userRepository.findById(req.user.id);
       const tempOrderId = `APT-${Date.now()}-${req.user.id}-${randomUUID().slice(0, 8)}`;
 
       const intent = await this.paymentGatewayService.createPaymentIntent({
@@ -492,7 +495,7 @@ export class AppointmentController {
             alreadyBooked.starts_at !== starts_at) {
           throw new ConflictError('This payment has already been used for another appointment. Contact the clinic before retrying.');
         }
-        const existingPatient = await this.userRepository.findById(req.user.id);
+        const existingPatient = req._loadedUser || await this.userRepository.findById(req.user.id);
         return sendSuccess(res, {
           message: 'This payment was already verified and its appointment is confirmed.',
           data: this.serialize(alreadyBooked, existingPatient),
@@ -531,7 +534,7 @@ export class AppointmentController {
       const transactionId = verifiedPayment.transaction_id || effectivePaymentId;
 
       const fee = expectedFee;
-      const patient = await this.userRepository.findById(req.user.id);
+      const patient = req._loadedUser || await this.userRepository.findById(req.user.id);
       const clinicConfig = await this.getScheduleConfig();
       const actor = patient?.patient_code || 'Patient';
 
@@ -1122,7 +1125,7 @@ export class AppointmentController {
       }
       await this.validateSlot(starts_at, { patientRequest: true });
       const clinicConfig = await this.getScheduleConfig();
-      const patient = await this.userRepository.findById(req.user.id);
+      const patient = req._loadedUser || await this.userRepository.findById(req.user.id);
       const actor = patient?.patient_code || 'Patient';
 
       const billing = await this.getBillingConfig();
@@ -1721,6 +1724,9 @@ export class AppointmentController {
 
   getPatientAvailability = async (req, res, next) => {
     try {
+      res.setHeader?.('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader?.('CDN-Cache-Control', 'no-cache, no-store');
+      res.setHeader?.('Cloudflare-CDN-Cache-Control', 'no-cache, no-store');
       const from = String(req.query?.from || '');
       const to = String(req.query?.to || '');
       if (!validateDateKey(from) || !validateDateKey(to) || to < from) {

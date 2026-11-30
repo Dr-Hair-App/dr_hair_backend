@@ -286,6 +286,35 @@ const project = (document, selection, excludedByDefault = []) => {
   return attachDocumentMethods(output);
 };
 
+const buildSqlProjection = (selection) => {
+  const tokens = String(selection || '').split(/\s+/).filter(Boolean);
+  const included = tokens.filter((token) => !token.startsWith('-') && !token.startsWith('+'));
+  const forced = tokens.filter((token) => token.startsWith('+')).map((token) => token.slice(1));
+  if (!included.length) return null;
+  const fields = [...new Set(['_id', ...included, ...forced])];
+  // D1Model's projection helper supports dotted fields; keep those on the
+  // existing full-payload path until nested JSON projection can preserve its
+  // exact omission and null semantics.
+  if (fields.length > 60 || fields.some((field) => !/^[A-Za-z0-9_]+$/.test(field))) return null;
+
+  const objectArgs = fields.flatMap((field) => {
+    const path = `$.${field}`;
+    return [
+      `'${field}'`,
+      `CASE WHEN json_type(payload, '${path}') IN ('array', 'object') ` +
+        `THEN json(json_extract(payload, '${path}')) ` +
+        `ELSE json_extract(payload, '${path}') END`,
+    ];
+  });
+  const missingFieldPaths = fields
+    .filter((field) => field !== '_id')
+    .map((field) => `CASE WHEN json_type(payload, '$.${field}') IS NULL THEN '$.${field}' ELSE '$.__projection_omit__' END`);
+  const payload = `json_object(${objectArgs.join(', ')})`;
+  return missingFieldPaths.length
+    ? `json_remove(${payload}, ${missingFieldPaths.join(', ')})`
+    : payload;
+};
+
 const setUpdatePath = (target, path, value, arrayFilters = []) => {
   const parts = String(path).split('.');
   const arrayPartIndex = parts.findIndex((part) => /^\$\[[A-Za-z][A-Za-z0-9_]*\]$/.test(part));
@@ -481,12 +510,14 @@ export class D1Model {
     if (database) {
       const where = filterSql(query.filter);
       const sort = Object.entries(query.sortSpec || {}).map(([field, direction]) => `json_extract(payload, '${jsonPath(field)}') ${direction < 0 ? 'DESC' : 'ASC'}`).join(', ');
+      const projection = buildSqlProjection(query.selection);
+      const selectedPayload = projection ? `${projection} AS payload` : 'payload';
       const pagination = `${query.max != null ? ' LIMIT ?' : ''}${query.offset ? ' OFFSET ?' : ''}`;
       const args = [...where.args];
       if (query.max != null) args.push(query.max);
       else if (query.offset) args.push(-1);
       if (query.offset) args.push(query.offset);
-      const result = await database.prepare(`SELECT payload FROM "${this.table}" WHERE ${where.sql}${sort ? ` ORDER BY ${sort}` : ''}${pagination}`).bind(...args).all();
+      const result = await database.prepare(`SELECT ${selectedPayload} FROM "${this.table}" WHERE ${where.sql}${sort ? ` ORDER BY ${sort}` : ''}${pagination}`).bind(...args).all();
       documents = (result.results || []).map((row) => JSON.parse(row.payload));
     } else {
       documents = (memoryTables.get(this.table) || []).filter((document) => matches(document, query.filter)).map((document) => ({ ...document }));

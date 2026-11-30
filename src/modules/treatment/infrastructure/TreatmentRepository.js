@@ -33,16 +33,19 @@ export class TreatmentRepository extends ITreatmentRepository {
     return treatments.map((t) => new Treatment(t));
   }
 
-  async findByUserId(userId) {
+  async findByUserId(userId, { limit } = {}) {
     const numericId = Number(userId);
     if (isDatabaseConnected()) {
-      const records = await TreatmentModel.find({ userId: numericId }).sort({ date: -1, id: -1 }).lean();
+      let query = TreatmentModel.find({ userId: numericId }).sort({ date: -1, id: -1 });
+      if (Number.isInteger(limit) && limit > 0) query = query.limit(limit);
+      const records = await query.lean();
       return records.map(toTreatment);
     }
-    return store.treatments
+    let records = store.treatments
       .filter((record) => Number(record.userId) === numericId)
-      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Number(b.id) - Number(a.id))
-      .map((record) => new Treatment(record));
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Number(b.id) - Number(a.id));
+    if (Number.isInteger(limit) && limit > 0) records = records.slice(0, limit);
+    return records.map((record) => new Treatment(record));
   }
 
   async create(treatmentData) {

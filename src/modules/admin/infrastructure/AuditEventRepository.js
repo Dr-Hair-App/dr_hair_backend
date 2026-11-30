@@ -17,6 +17,34 @@ const SENSITIVE_KEYS = new Set([
 ]);
 
 const escapeRegexLiteral = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const AUDIT_COUNT_CACHE_TTL_MS = 30_000;
+let allAuditCountCache = null;
+let allAuditCountInFlight = null;
+let allAuditCountRevision = 0;
+
+export function clearAuditEventCountCache() {
+  allAuditCountRevision += 1;
+  allAuditCountCache = null;
+  allAuditCountInFlight = null;
+}
+
+function getAllAuditCount() {
+  const now = Date.now();
+  if (allAuditCountCache && allAuditCountCache.expiresAt > now) return Promise.resolve(allAuditCountCache.value);
+  if (allAuditCountInFlight) return allAuditCountInFlight;
+  const revision = allAuditCountRevision;
+  let pendingCount;
+  pendingCount = Promise.resolve(AuditEventModel.countDocuments({})).then((count) => {
+    if (revision === allAuditCountRevision) {
+      allAuditCountCache = { value: count, expiresAt: Date.now() + AUDIT_COUNT_CACHE_TTL_MS };
+    }
+    return count;
+  }).finally(() => {
+    if (allAuditCountInFlight === pendingCount) allAuditCountInFlight = null;
+  });
+  allAuditCountInFlight = pendingCount;
+  return allAuditCountInFlight;
+}
 
 export function redactSensitiveData(obj) {
   if (!obj || typeof obj !== 'object') return obj;
@@ -86,6 +114,7 @@ export class AuditEventRepository {
         store.auditEvents.pop();
       }
     }
+    clearAuditEventCountCache();
 
     return event;
   }
@@ -103,9 +132,10 @@ export class AuditEventRepository {
     query = null,
     startDate = null,
     endDate = null,
+    maxLimit = 100,
   } = {}) {
     const safePage = Math.max(1, Number(page) || 1);
-    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
+    const safeLimit = Math.min(Math.max(1, Number(maxLimit) || 100), Math.max(1, Number(limit) || 50));
     const skip = (safePage - 1) * safeLimit;
 
     if (isDatabaseConnected()) {
@@ -125,13 +155,15 @@ export class AuditEventRepository {
         if (endDate) filter.created_at.$lte = new Date(endDate);
       }
 
+      const hasCountFilters = Boolean(action || actorId || target || query || startDate || endDate);
       const [items, total] = await Promise.all([
         AuditEventModel.find(filter)
           .sort({ created_at: -1 })
           .skip(skip)
           .limit(safeLimit)
+          .select('id actor actorId actorName actorEmail actorRole target targetType action details metadata ip userAgent created_at')
           .lean(),
-        AuditEventModel.countDocuments(filter),
+        hasCountFilters ? AuditEventModel.countDocuments(filter) : getAllAuditCount(),
       ]);
 
       return {
@@ -185,7 +217,7 @@ export class AuditEventRepository {
   }
 
   async exportLogs(filters = {}) {
-    const { items } = await this.list({ ...filters, page: 1, limit: 1000 });
+    const { items } = await this.list({ ...filters, page: 1, limit: 1000, maxLimit: 1000 });
     return {
       exportedAt: new Date().toISOString(),
       count: items.length,

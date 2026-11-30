@@ -55,25 +55,22 @@ export class NotificationRepository {
     const skip = (parsedPage - 1) * parsedLimit;
 
     if (isDatabaseConnected()) {
-      const query = {
-        $or: [{ userId: numericId }, { userId: null }],
-      };
-      if (unreadOnly) {
-        query.isRead = false;
-      }
-
-      const [items, total, unreadCount] = await Promise.all([
-        NotificationModel.find(query)
-          .sort({ created_at: -1 })
-          .skip(skip)
-          .limit(parsedLimit)
-          .lean(),
-        NotificationModel.countDocuments(query),
-        NotificationModel.countDocuments({
-          $or: [{ userId: numericId }, { userId: null }],
-          isRead: false,
-        }),
+      const specificFilter = { userId: numericId, ...(unreadOnly ? { isRead: false } : {}) };
+      const broadcastFilter = { userId: null, ...(unreadOnly ? { isRead: false } : {}) };
+      const candidateLimit = skip + parsedLimit;
+      const [specificItems, broadcastItems, specificTotal, broadcastTotal, specificUnread, broadcastUnread] = await Promise.all([
+        NotificationModel.find(specificFilter).sort({ created_at: -1 }).limit(candidateLimit).lean(),
+        NotificationModel.find(broadcastFilter).sort({ created_at: -1 }).limit(candidateLimit).lean(),
+        NotificationModel.countDocuments(specificFilter),
+        NotificationModel.countDocuments(broadcastFilter),
+        NotificationModel.countDocuments({ userId: numericId, isRead: false }),
+        NotificationModel.countDocuments({ userId: null, isRead: false }),
       ]);
+      const items = [...specificItems, ...broadcastItems]
+        .sort((left, right) => new Date(right.created_at).getTime() - new Date(left.created_at).getTime())
+        .slice(skip, skip + parsedLimit);
+      const total = specificTotal + broadcastTotal;
+      const unreadCount = specificUnread + broadcastUnread;
 
       return {
         items: items.map((doc) => ({

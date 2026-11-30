@@ -7,6 +7,10 @@ export class IProductRepository {
     throw new Error('Method not implemented.');
   }
 
+  async findByIds(_ids) {
+    throw new Error('Method not implemented.');
+  }
+
   async create(_productData) {
     throw new Error('Method not implemented.');
   }

@@ -567,22 +567,44 @@ export class OrderRepository extends IOrderRepository {
 
   async getCouponAnalytics() {
     if (isDatabaseConnected()) {
-      const stats = await OrderModel.aggregate([
-        {
-          $match: {
-            'pricing.coupon_code': { $exists: true, $nin: [null, ''] },
-            'payment.status': { $in: ['Paid', 'Captured', 'captured', 'paid'] },
-          },
-        },
-        {
-          $group: {
-            _id: '$pricing.coupon_code',
-            discounted_sales: { $sum: '$pricing.total' },
-            total_discount: { $sum: '$pricing.discount' },
-            redemptions: { $sum: 1 },
-          },
-        },
-      ]);
+      const database = getDatabaseBinding();
+      const result = database
+        ? await database.prepare(`
+            SELECT
+              UPPER(json_extract(payload, '$.pricing.coupon_code')) AS coupon_code,
+              SUM(CAST(COALESCE(json_extract(payload, '$.pricing.total'), 0) AS REAL)) AS discounted_sales,
+              SUM(CAST(COALESCE(json_extract(payload, '$.pricing.discount'), 0) AS REAL)) AS total_discount,
+              COUNT(*) AS redemptions
+            FROM "orders"
+            WHERE json_type(payload, '$.pricing.coupon_code') = 'text'
+              AND json_extract(payload, '$.pricing.coupon_code') <> ''
+              AND json_extract(payload, '$.payment.status') IN ('Paid', 'Captured', 'captured', 'paid')
+            GROUP BY UPPER(json_extract(payload, '$.pricing.coupon_code'))
+          `).all()
+        : null;
+      const stats = result
+        ? (result.results || []).map((row) => ({
+            _id: row.coupon_code,
+            discounted_sales: Number(row.discounted_sales) || 0,
+            total_discount: Number(row.total_discount) || 0,
+            redemptions: Number(row.redemptions) || 0,
+          }))
+        : await OrderModel.aggregate([
+            {
+              $match: {
+                'pricing.coupon_code': { $exists: true, $nin: [null, ''] },
+                'payment.status': { $in: ['Paid', 'Captured', 'captured', 'paid'] },
+              },
+            },
+            {
+              $group: {
+                _id: '$pricing.coupon_code',
+                discounted_sales: { $sum: '$pricing.total' },
+                total_discount: { $sum: '$pricing.discount' },
+                redemptions: { $sum: 1 },
+              },
+            },
+          ]);
       const byCoupon = {};
       let totalSales = 0;
       let totalDiscount = 0;

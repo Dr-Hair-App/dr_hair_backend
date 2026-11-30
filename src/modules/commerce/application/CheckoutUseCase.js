@@ -114,14 +114,28 @@ export class CheckoutUseCase {
 
     const orderItems = [];
     const stockReservationRequests = [];
+    const productIds = items
+      .map((item) => item?.productId || item?.product_id)
+      .filter((id) => id != null && String(id).trim() !== '');
+    const fetchedProducts = typeof this.productRepository.findByIds === 'function'
+      ? await this.productRepository.findByIds(productIds)
+      : null;
+    const productsByIdentifier = new Map();
+    for (const product of fetchedProducts || []) {
+      for (const identifier of [product.id, product.sku, product._id]) {
+        if (identifier != null) productsByIdentifier.set(String(identifier), product);
+      }
+    }
 
     for (const reqItem of items) {
       const pId = reqItem.productId || reqItem.product_id;
       const qty = Math.max(1, parseInt(reqItem.quantity, 10) || 1);
 
-      const product = this.productRepository.getById
-        ? await this.productRepository.getById(pId)
-        : await this.productRepository.findById(pId);
+      const product = fetchedProducts !== null
+        ? productsByIdentifier.get(String(pId)) || null
+        : this.productRepository.getById
+          ? await this.productRepository.getById(pId)
+          : await this.productRepository.findById(pId);
       if (!product) {
         throw new NotFoundError(`Product not found: ${pId}`);
       }

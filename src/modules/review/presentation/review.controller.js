@@ -1,4 +1,5 @@
 import { sendSuccess } from '../../../shared/utils/response.js';
+import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
 
 export class ReviewController {
   constructor({ getReviewsUseCase, createReviewUseCase }) {
@@ -40,6 +41,7 @@ export class ReviewController {
         product_id,
         page,
       });
+      await bumpCatalogCacheVersion();
 
       return sendSuccess(res, {
         message: 'Review created successfully.',
