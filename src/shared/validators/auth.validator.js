@@ -55,6 +55,36 @@ export const loginWithPasswordSchema = z
     path: ['login'],
   });
 
+const emailLoginSchema = z.string().trim().max(254).email('Enter a valid email address.');
+
+export const forgotPasswordSchema = z
+  .object({
+    login: emailLoginSchema.optional(),
+    email: emailLoginSchema.optional(),
+  })
+  .refine((data) => Boolean(data.login || data.email), {
+    message: 'Registered email address is required.',
+    path: ['email'],
+  });
+
+export const resetPasswordSchema = z
+  .object({
+    login: emailLoginSchema.optional(),
+    email: emailLoginSchema.optional(),
+    otp: z.string().trim().regex(/^\d{6}$/, 'Reset code must contain exactly 6 digits.'),
+    newPassword: z.string().min(6).max(256).optional(),
+    new_password: z.string().min(6).max(256).optional(),
+    password: z.string().min(6).max(256).optional(),
+  })
+  .refine((data) => Boolean(data.login || data.email), {
+    message: 'Registered email address is required.',
+    path: ['email'],
+  })
+  .refine((data) => Boolean(data.newPassword || data.new_password || data.password), {
+    message: 'New password must be at least 6 characters long.',
+    path: ['newPassword'],
+  });
+
 export const registerUserSchema = z.object({
   phone: phoneSchema,
   name: z.string().trim().min(2, 'Name must be at least 2 characters long').optional(),

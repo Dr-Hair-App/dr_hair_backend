@@ -1,51 +1,53 @@
-import { createHmac } from 'node:crypto';
-import { BadRequestError, NotFoundError } from '../../../shared/errors/index.js';
+import { BadRequestError } from '../../../shared/errors/index.js';
 import { hashPassword } from '../../../shared/utils/password-hasher.js';
-import { config } from '../../../config/env.js';
 import { normalizeLogin } from '../../../shared/utils/normalize-login.js';
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export class ResetPasswordUseCase {
   constructor({
     userRepository,
-    otpRepository,
-    jwtSecret = config.jwt.secret,
+    otpService,
+    sessionRepository,
   }) {
     this.userRepository = userRepository;
-    this.otpRepository = otpRepository;
-    this.jwtSecret = jwtSecret;
+    this.otpService = otpService;
+    this.sessionRepository = sessionRepository;
   }
 
   async execute({ login, otp, newPassword }) {
     if (!login || !otp || !newPassword) {
-      throw new BadRequestError('Login identifier, 6-digit code, and new password are required.');
+      throw new BadRequestError('Email address, 6-digit code, and new password are required.');
     }
     if (typeof newPassword !== 'string' || newPassword.length < 6) {
       throw new BadRequestError('New password must be at least 6 characters long.');
     }
 
     const cleanLogin = normalizeLogin(login);
-    const user = await this.userRepository.findByLogin(cleanLogin);
-    if (!user) {
-      throw new NotFoundError('Account not found.');
+    if (!EMAIL_PATTERN.test(cleanLogin) || cleanLogin.length > 254) {
+      throw new BadRequestError('Enter the email address used to request the reset code.');
     }
-
-    const phoneDestination = user.phone;
-    if (!phoneDestination) {
-      throw new BadRequestError('No verified mobile number on file.');
-    }
-
-    const cleanOtp = String(otp).trim();
-    const codeHash = this._hashOtp(phoneDestination, cleanOtp);
-
-    const otpResult = await this.otpRepository.verifyAndConsume(phoneDestination, codeHash);
+    const otpResult = await this.otpService.verify({
+      identity: cleanLogin,
+      purpose: 'password_reset',
+      code: String(otp).trim(),
+    });
     if (otpResult.status !== 'valid' && otpResult.status !== 'success') {
-      if (otpResult.status === 'expired') {
-        throw new BadRequestError('Reset code has expired. Please request a new one.');
-      }
-      throw new BadRequestError('Invalid reset code. Please check and try again.');
+      throw new BadRequestError('Reset code is invalid or expired. Please request a new one.');
+    }
+
+    const user = await this.userRepository.findByEmail(cleanLogin);
+    if (!user) {
+      throw new BadRequestError('Reset code is invalid or expired. Please request a new one.');
     }
 
     const passwordHash = await hashPassword(newPassword);
+    // Revoke refresh sessions before updating the password. If session
+    // revocation fails, the password is left unchanged and can be reset again
+    // after the normal OTP resend cooldown.
+    if (this.sessionRepository) {
+      await this.sessionRepository.revokeAllForUser(user.id, 'PASSWORD_RESET');
+    }
     await this.userRepository.setPassword(user.id, passwordHash);
 
     return {
@@ -54,9 +56,4 @@ export class ResetPasswordUseCase {
     };
   }
 
-  _hashOtp(login, otp) {
-    return createHmac('sha256', this.jwtSecret)
-      .update(`${login}:${otp}`)
-      .digest('hex');
-  }
 }

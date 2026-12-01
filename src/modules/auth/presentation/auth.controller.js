@@ -77,8 +77,8 @@ export class AuthController {
 
   sendSignupOtp = async (req, res, next) => {
     try {
-      const { phone, tempToken } = req.body || {};
-      const result = await this.sendSignupOtpUseCase.execute({ phone, tempToken });
+      const { phone, email, name, tempToken } = req.body || {};
+      const result = await this.sendSignupOtpUseCase.execute({ phone, email, name, tempToken });
       return sendSuccess(res, {
         message: result.message,
         requires_verification: result.requires_verification ?? true,
@@ -90,7 +90,7 @@ export class AuthController {
 
   register = async (req, res, next) => {
     try {
-      const { name, email, password, phone, otp } = req.body || {};
+      const { name, email, password, phone, otp, email_otp, emailOtp } = req.body || {};
       const deviceMetadata = {
         platform: req.headers?.['x-platform'] || req.body?.platform || 'app',
         userAgent: req.headers?.['user-agent'] || '',
@@ -102,6 +102,7 @@ export class AuthController {
         password,
         phone,
         otp,
+        emailOtp: email_otp || emailOtp,
         deviceMetadata,
       });
 
@@ -214,12 +215,12 @@ export class AuthController {
 
   forgotPassword = async (req, res, next) => {
     try {
-      const { login, email, phone } = req.body || {};
-      const target = login || email || phone;
+      const { login, email } = req.body || {};
+      const target = login || email;
       const result = await this.forgotPasswordUseCase.execute({ login: target });
       return sendSuccess(res, {
         message: result.message,
-        data: { destination: result.destination || null },
+        data: {},
       });
     } catch (err) {
       next(err);
@@ -228,9 +229,9 @@ export class AuthController {
 
   resetPassword = async (req, res, next) => {
     try {
-      const { login, email, phone, otp, new_password, password } = req.body || {};
-      const target = login || email || phone;
-      const newPass = new_password || password;
+      const { login, email, otp, newPassword, new_password, password } = req.body || {};
+      const target = login || email;
+      const newPass = newPassword || new_password || password;
       const result = await this.resetPasswordUseCase.execute({
         login: target,
         otp,

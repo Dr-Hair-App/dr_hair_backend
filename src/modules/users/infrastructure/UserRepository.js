@@ -384,7 +384,12 @@ export class UserRepository extends IUserRepository {
       // 1. Remove active OTPs for user's phone / email so no pending verification remains
       const identifiers = [user.phone, user.email, user.phoneNormalized].filter(Boolean);
       if (identifiers.length && OtpModel) {
-        await OtpModel.deleteMany({ login: { $in: identifiers } });
+        await OtpModel.deleteMany({
+          $or: [
+            { identity: { $in: identifiers } },
+            { login: { $in: identifiers } },
+          ],
+        });
       }
 
       // 2. Remove device push notification tokens
@@ -415,7 +420,11 @@ export class UserRepository extends IUserRepository {
 
     if (store.otps) {
       if (store.otps instanceof Map) {
-        identifiers.forEach((idKey) => store.otps.delete(idKey));
+        for (const [key, otp] of store.otps) {
+          if (identifiers.includes(key) || identifiers.includes(otp?.identity) || identifiers.includes(otp?.login)) {
+            store.otps.delete(key);
+          }
+        }
       } else if (Array.isArray(store.otps)) {
         store.otps = store.otps.filter((o) => !identifiers.includes(o.login));
       }

@@ -30,7 +30,7 @@ if (isProduction) {
 }
 
 // Development/testing fallback values only (never used in production). OTP
-// delivery has no fallback: every environment must use the SMS provider.
+// delivery has no code fallback: each configured delivery provider must send it.
 const jwtSecret = configuredJwtSecret || (isLocalDevelopment || environment === 'test'
   ? 'dev-local-drhair-jwt-secret-key-32-chars-minimum-security'
   : '');
@@ -108,7 +108,28 @@ export const config = {
   },
   
   otp: {
-    expiryMinutes: parseInt(process.env.OTP_EXPIRY_MINUTES, 10) || 10,
+    get emailExpirySeconds() {
+      const seconds = Number.parseInt(process.env.OTP_EXPIRY_SECONDS, 10);
+      return Number.isFinite(seconds) && seconds >= 60 && seconds <= 900 ? seconds : 300;
+    },
+    get expirySeconds() {
+      const seconds = Number.parseInt(process.env.OTP_EXPIRY_SECONDS, 10);
+      if (Number.isFinite(seconds) && seconds >= 60 && seconds <= 900) return seconds;
+      const minutes = Number.parseInt(process.env.OTP_EXPIRY_MINUTES, 10);
+      if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 15) return minutes * 60;
+      return 300;
+    },
+    get expiryMinutes() {
+      return Math.ceil(this.expirySeconds / 60);
+    },
+    get cooldownSeconds() {
+      const seconds = Number.parseInt(process.env.OTP_RESEND_COOLDOWN, 10);
+      return Number.isFinite(seconds) && seconds >= 30 && seconds <= 900 ? seconds : 60;
+    },
+    get localTestCode() {
+      return process.env.OTP_LOCAL_TEST_CODE?.trim() || '';
+    },
+    maxAttempts: 5,
   },
 
   smsProvider: '2factor',
@@ -119,6 +140,18 @@ export const config = {
       process.env.TWO_FACTOR_API_KEY?.trim() ||
       '',
     templateName: process.env.TWOFACTOR_TEMPLATE_NAME?.trim() || '',
+  },
+
+  email: {
+    get apiKey() {
+      return process.env.RESEND_API_KEY?.trim() || '';
+    },
+    get from() {
+      return process.env.EMAIL_FROM?.trim() || 'noreply@drhairindia.com';
+    },
+    get replyTo() {
+      return process.env.EMAIL_REPLY_TO?.trim() || 'support@drhair.in';
+    },
   },
 
   gemini: {

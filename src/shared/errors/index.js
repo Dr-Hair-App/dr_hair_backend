@@ -64,3 +64,9 @@ export class ServiceUnavailableError extends AppError {
   }
 }
 
+export class TooManyRequestsError extends AppError {
+  constructor(message = 'Too many requests. Please try again later.', details = null, code = 'RATE_LIMITED') {
+    super(message, 429, details, code);
+  }
+}
+

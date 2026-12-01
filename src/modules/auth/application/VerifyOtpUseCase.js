@@ -1,12 +1,12 @@
-import { createHmac } from 'node:crypto';
 import { BadRequestError, UnauthorizedError, ForbiddenError } from '../../../shared/errors/index.js';
 import { TokenService } from '../../../shared/utils/token.service.js';
-import { config } from '../../../config/env.js';
 import { isValidLogin, normalizeLogin } from '../../../shared/utils/normalize-login.js';
+import { OtpService } from './OtpService.js';
 
 export class VerifyOtpUseCase {
-  constructor({ otpRepository, userRepository, sessionRepository }) {
+  constructor({ otpRepository, otpService, userRepository, sessionRepository }) {
     this.otpRepository = otpRepository;
+    this.otpService = otpService || new OtpService({ otpRepository });
     this.userRepository = userRepository;
     this.sessionRepository = sessionRepository;
   }
@@ -23,11 +23,11 @@ export class VerifyOtpUseCase {
     const cleanOtp = String(otp).trim();
     if (!/^\d{6}$/.test(cleanOtp)) throw new BadRequestError('OTP must contain exactly 6 digits.');
 
-    const otpHash = createHmac('sha256', config.jwt.secret)
-      .update(`${cleanLogin}:${cleanOtp}`)
-      .digest('hex');
-
-    let verification = await this.otpRepository.verifyAndConsume(cleanLogin, otpHash, 5);
+    const verification = await this.otpService.verify({
+      identity: cleanLogin,
+      purpose: 'login',
+      code: cleanOtp,
+    });
 
     if (verification.status === 'locked') {
       throw new UnauthorizedError('Too many incorrect OTP attempts. Request a new code.');

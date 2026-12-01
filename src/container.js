@@ -1,6 +1,7 @@
 // Modules Repositories & Services
 import { OtpRepository } from './modules/auth/infrastructure/OtpRepository.js';
 import { SmsService } from './modules/auth/infrastructure/SmsService.js';
+import { EmailService } from './modules/auth/infrastructure/EmailService.js';
 import { UserRepository } from './modules/users/infrastructure/UserRepository.js';
 import { HairTestRepository } from './modules/hair_test/infrastructure/HairTestRepository.js';
 import { TreatmentRepository } from './modules/treatment/infrastructure/TreatmentRepository.js';
@@ -47,6 +48,7 @@ import { SocialAuthUseCase } from './modules/auth/application/SocialAuthUseCase.
 import { VerifySocialSignupUseCase } from './modules/auth/application/VerifySocialSignupUseCase.js';
 import { ForgotPasswordUseCase } from './modules/auth/application/ForgotPasswordUseCase.js';
 import { ResetPasswordUseCase } from './modules/auth/application/ResetPasswordUseCase.js';
+import { OtpService } from './modules/auth/application/OtpService.js';
 import { CheckUserUseCase } from './modules/users/application/CheckUserUseCase.js';
 import { RegisterUserUseCase } from './modules/users/application/RegisterUserUseCase.js';
 import { GetProfileUseCase } from './modules/users/application/GetProfileUseCase.js';
@@ -81,6 +83,9 @@ import { ClearCartUseCase } from './modules/cart/application/ClearCartUseCase.js
 import { ApplyCouponUseCase } from './modules/cart/application/ApplyCouponUseCase.js';
 import { AdminAuthUseCase } from './modules/admin/application/AdminAuthUseCase.js';
 import { CreateAdminAccountUseCase } from './modules/admin/application/CreateAdminAccountUseCase.js';
+import { SendPatientPhoneOtpUseCase } from './modules/admin/application/SendPatientPhoneOtpUseCase.js';
+import { VerifyPatientPhoneOtpUseCase } from './modules/admin/application/VerifyPatientPhoneOtpUseCase.js';
+import { CreateAdminPatientUseCase } from './modules/admin/application/CreateAdminPatientUseCase.js';
 import { CheckoutUseCase } from './modules/commerce/application/CheckoutUseCase.js';
 import { GetShippingQuoteUseCase } from './modules/commerce/application/GetShippingQuoteUseCase.js';
 import { VerifyPaymentUseCase } from './modules/commerce/application/VerifyPaymentUseCase.js';
@@ -143,6 +148,8 @@ export const createContainer = (overrides = {}) => {
   // 1. Infrastructure Layer (Repositories & External Services)
   const otpRepository = overrides.otpRepository || new OtpRepository();
   const smsService = overrides.smsService || new SmsService();
+  const emailService = overrides.emailService || new EmailService();
+  const otpService = overrides.otpService || new OtpService({ otpRepository });
   const userRepository = overrides.userRepository || new UserRepository();
   const hairTestRepository = overrides.hairTestRepository || new HairTestRepository();
   const treatmentRepository = overrides.treatmentRepository || new TreatmentRepository();
@@ -193,11 +200,13 @@ export const createContainer = (overrides = {}) => {
   // 2. Application Layer (Use Cases)
   const sendOtpUseCase = new SendOtpUseCase({
     otpRepository,
+    otpService,
     smsService,
   });
 
   const verifyOtpUseCase = new VerifyOtpUseCase({
     otpRepository,
+    otpService,
     userRepository,
     sessionRepository,
   });
@@ -206,8 +215,10 @@ export const createContainer = (overrides = {}) => {
     overrides.sendSignupOtpUseCase ||
     new SendSignupOtpUseCase({
       otpRepository,
+      otpService,
       userRepository,
       smsService,
+      emailService,
     });
 
   const loginWithPasswordUseCase =
@@ -222,6 +233,7 @@ export const createContainer = (overrides = {}) => {
     new RegisterWithPasswordUseCase({
       userRepository,
       otpRepository,
+      otpService,
       sessionRepository,
     });
 
@@ -237,6 +249,7 @@ export const createContainer = (overrides = {}) => {
     new VerifySocialSignupUseCase({
       userRepository,
       otpRepository,
+      otpService,
       sessionRepository,
     });
 
@@ -244,15 +257,16 @@ export const createContainer = (overrides = {}) => {
     overrides.forgotPasswordUseCase ||
     new ForgotPasswordUseCase({
       userRepository,
-      otpRepository,
-      smsService,
+      otpService,
+      emailService,
     });
 
   const resetPasswordUseCase =
     overrides.resetPasswordUseCase ||
     new ResetPasswordUseCase({
       userRepository,
-      otpRepository,
+      otpService,
+      sessionRepository,
     });
 
   const checkUserUseCase = new CheckUserUseCase({
@@ -345,6 +359,18 @@ export const createContainer = (overrides = {}) => {
 
   const adminAuthUseCase = new AdminAuthUseCase({ adminAccountRepository, sessionRepository });
   const createAdminAccountUseCase = new CreateAdminAccountUseCase({ adminAccountRepository });
+  const sendPatientPhoneOtpUseCase = overrides.sendPatientPhoneOtpUseCase || new SendPatientPhoneOtpUseCase({
+    userRepository,
+    otpService,
+    smsService,
+  });
+  const verifyPatientPhoneOtpUseCase = overrides.verifyPatientPhoneOtpUseCase || new VerifyPatientPhoneOtpUseCase({
+    otpService,
+  });
+  const createAdminPatientUseCase = overrides.createAdminPatientUseCase || new CreateAdminPatientUseCase({
+    userRepository,
+    otpService,
+  });
   const listProductsUseCase = new ListProductsUseCase({ productRepository });
   const getProductByIdUseCase = new GetProductByIdUseCase({ productRepository });
   const createProductUseCase = new CreateProductUseCase({ productRepository, imageStorage });
@@ -529,6 +555,9 @@ export const createContainer = (overrides = {}) => {
     reviewRepository,
     adminAccountRepository,
     createAdminAccountUseCase,
+    sendPatientPhoneOtpUseCase,
+    verifyPatientPhoneOtpUseCase,
+    createAdminPatientUseCase,
     imageStorage,
     appointmentRepository,
     patientActivityRepository,
@@ -638,6 +667,8 @@ export const createContainer = (overrides = {}) => {
     },
     services: {
       smsService,
+      emailService,
+      otpService,
       imageStorage,
       patientArchiveService,
       campaignSchedulerService,
@@ -683,6 +714,9 @@ export const createContainer = (overrides = {}) => {
       applyCouponUseCase,
       adminAuthUseCase,
       createAdminAccountUseCase,
+      sendPatientPhoneOtpUseCase,
+      verifyPatientPhoneOtpUseCase,
+      createAdminPatientUseCase,
       checkoutUseCase,
       verifyPaymentUseCase,
       cancelOrderUseCase,

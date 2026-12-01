@@ -1,24 +1,23 @@
-import { createHmac } from 'node:crypto';
 import { BadRequestError, ConflictError } from '../../../shared/errors/index.js';
 import { hashPassword } from '../../../shared/utils/password-hasher.js';
 import { TokenService } from '../../../shared/utils/token.service.js';
-import { config } from '../../../config/env.js';
 import { isValidLogin, normalizeLogin } from '../../../shared/utils/normalize-login.js';
+import { OtpService } from './OtpService.js';
 
 export class RegisterWithPasswordUseCase {
   constructor({
     userRepository,
     otpRepository,
+    otpService,
     sessionRepository,
-    jwtSecret = config.jwt.secret,
   }) {
     this.userRepository = userRepository;
     this.otpRepository = otpRepository;
+    this.otpService = otpService || new OtpService({ otpRepository });
     this.sessionRepository = sessionRepository;
-    this.jwtSecret = jwtSecret;
   }
 
-  async execute({ name, email, password, phone, otp, deviceMetadata = {} }) {
+  async execute({ name, email, password, phone, otp, emailOtp, deviceMetadata = {} }) {
     if (!name || typeof name !== 'string' || name.trim().length < 2) {
       throw new BadRequestError('Enter a valid full name (minimum 2 characters).');
     }
@@ -34,9 +33,15 @@ export class RegisterWithPasswordUseCase {
     if (!otp || !/^\d{6}$/.test(String(otp).trim())) {
       throw new BadRequestError('Enter the 6-digit verification code sent to your phone.');
     }
+    if (!emailOtp || !/^\d{6}$/.test(String(emailOtp).trim())) {
+      throw new BadRequestError('Enter the 6-digit verification code sent to your email.');
+    }
 
     const cleanName = name.trim();
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = normalizeLogin(email);
+    if (cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new BadRequestError('Enter a valid email address.');
+    }
     const cleanPhone = normalizeLogin(phone);
     const cleanOtp = String(otp).trim();
 
@@ -56,14 +61,29 @@ export class RegisterWithPasswordUseCase {
       throw new ConflictError('An account with this mobile number already exists. Please sign in.');
     }
 
-    // Verify OTP
-    const codeHash = this._hashOtp(cleanPhone, cleanOtp);
-    const otpResult = await this.otpRepository.verifyAndConsume(cleanPhone, codeHash);
-    if (otpResult.status !== 'valid' && otpResult.status !== 'success') {
-      if (otpResult.status === 'expired') {
+    // Independently verify possession of the registered mobile and email.
+    const phoneOtpResult = await this.otpService.verify({
+      identity: cleanPhone,
+      purpose: 'signup_verification',
+      code: cleanOtp,
+    });
+    if (phoneOtpResult.status !== 'valid' && phoneOtpResult.status !== 'success') {
+      if (phoneOtpResult.status === 'expired') {
         throw new BadRequestError('Verification code has expired. Please request a new one.');
       }
       throw new BadRequestError('Invalid verification code. Please check and try again.');
+    }
+
+    const emailOtpResult = await this.otpService.verify({
+      identity: cleanEmail,
+      purpose: 'signup_email_verification',
+      code: String(emailOtp).trim(),
+    });
+    if (emailOtpResult.status !== 'valid' && emailOtpResult.status !== 'success') {
+      if (emailOtpResult.status === 'expired') {
+        throw new BadRequestError('Email verification code has expired. Please request a new one.');
+      }
+      throw new BadRequestError('Invalid email verification code. Please check and try again.');
     }
 
     // Hash password
@@ -106,9 +126,4 @@ export class RegisterWithPasswordUseCase {
     };
   }
 
-  _hashOtp(login, otp) {
-    return createHmac('sha256', this.jwtSecret)
-      .update(`${login}:${otp}`)
-      .digest('hex');
-  }
 }

@@ -1,68 +1,63 @@
-import { createHmac, randomInt } from 'node:crypto';
-import { Otp } from '../domain/Otp.js';
-import { BadRequestError, NotFoundError } from '../../../shared/errors/index.js';
+import { BadRequestError, ServiceUnavailableError, TooManyRequestsError } from '../../../shared/errors/index.js';
+import { logger } from '../../../shared/utils/logger.js';
 import { config } from '../../../config/env.js';
 import { normalizeLogin } from '../../../shared/utils/normalize-login.js';
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const GENERIC_MESSAGE = 'If an account exists with this email address, a reset code has been sent.';
 
 export class ForgotPasswordUseCase {
   constructor({
     userRepository,
-    otpRepository,
-    smsService,
-    jwtSecret = config.jwt.secret,
-    expiryMinutes = config.otp.expiryMinutes,
+    otpService,
+    emailService,
   }) {
     this.userRepository = userRepository;
-    this.otpRepository = otpRepository;
-    this.smsService = smsService;
-    this.jwtSecret = jwtSecret;
-    this.expiryMinutes = expiryMinutes;
+    this.otpService = otpService;
+    this.emailService = emailService;
   }
 
   async execute({ login }) {
-    if (!login || typeof login !== 'string' || !login.trim()) {
-      throw new BadRequestError('Registered email address or mobile number is required.');
+    if (typeof login !== 'string' || !login.trim()) {
+      throw new BadRequestError('Registered email address is required.');
     }
 
-    const cleanLogin = normalizeLogin(login);
-    const user = await this.userRepository.findByLogin(cleanLogin);
-    if (!user) {
-      // Return safe message without leaking user existence
-      return {
-        message: 'If an account exists with this destination, a reset code has been dispatched.',
-      };
+    const email = normalizeLogin(login);
+    if (!EMAIL_PATTERN.test(email) || email.length > 254) {
+      throw new BadRequestError('Enter a valid registered email address.');
     }
 
-    const phoneDestination = user.phone;
-    if (!phoneDestination) {
-      throw new BadRequestError('No verified mobile number on file for password reset.');
-    }
+    const user = await this.userRepository.findByEmail(email);
+    if (!user) return { message: GENERIC_MESSAGE };
 
-    const otpCode = String(randomInt(100000, 1000000));
-    const otpHash = this._hashOtp(phoneDestination, otpCode);
-    const expiresAt = new Date(Date.now() + this.expiryMinutes * 60 * 1000);
-
-    const otpEntity = new Otp({
-      login: phoneDestination,
-      otpHash,
-      expiresAt,
-      type: 'password_reset',
-    });
-
-    await this.otpRepository.save(otpEntity);
+    let issued;
     try {
-      await this.smsService.sendOtp(phoneDestination, otpCode);
-    } catch (_) {}
+      issued = await this.otpService.issueWithReceipt({
+        identity: email,
+        purpose: 'password_reset',
+        expirySeconds: config.otp.emailExpirySeconds,
+      });
+      await this.emailService.sendOtp({
+        email,
+        name: user.name,
+        otp: issued.code,
+        purpose: 'password_reset',
+        expirySeconds: config.otp.emailExpirySeconds,
+      });
+    } catch (error) {
+      if (issued) {
+        await this.otpService.revoke({
+          identity: email,
+          purpose: 'password_reset',
+          generationId: issued.generationId,
+        }).catch(() => false);
+      }
+      if (!(error instanceof TooManyRequestsError) && !(error instanceof ServiceUnavailableError)) throw error;
+      // Keep responses identical for known and unknown addresses. A static log
+      // event records operational failures without recipient or OTP data.
+      logger.warn('auth.password_reset_email_not_sent');
+    }
 
-    return {
-      message: 'If an account exists with this destination, a reset code has been dispatched.',
-      destination: phoneDestination.slice(-4),
-    };
-  }
-
-  _hashOtp(login, otp) {
-    return createHmac('sha256', this.jwtSecret)
-      .update(`${login}:${otp}`)
-      .digest('hex');
+    return { message: GENERIC_MESSAGE };
   }
 }

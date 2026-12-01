@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { createHash } from 'node:crypto';
 import { authenticateToken } from '../../../shared/middlewares/auth.middleware.js';
 import { requireAdmin, requireSuperAdmin, requirePermission, requireAnyPermission } from '../../../shared/middlewares/admin.middleware.js';
 import { uploadClinicalReportFile } from '../../../shared/middlewares/clinical-report-upload.middleware.js';
@@ -10,7 +12,14 @@ import {
   validateAdminContentUpload,
 } from '../../../shared/middlewares/admin-content-media-upload.middleware.js';
 import { validate } from '../../../shared/validators/validate.middleware.js';
+import { createRateLimitStore } from '../../../shared/middlewares/rate-limit-store.js';
+import { normalizeLogin } from '../../../shared/utils/normalize-login.js';
 import { adminApiTrafficQuerySchema } from '../../../shared/validators/admin-api-traffic.validator.js';
+import {
+  adminPatientCreateSchema,
+  adminPatientOtpRequestSchema,
+  adminPatientOtpVerifySchema,
+} from '../../../shared/validators/admin-patient.validator.js';
 import {
   adminReviewIdSchema,
   adminReviewStatusSchema,
@@ -82,6 +91,34 @@ export const createAdminRouter = ({ adminController, notificationController, vid
   router.get('/users/segments', requireAnyPermission('patients.view', 'patients.lookup'), adminController.getPatientSegments);
   router.get('/users/search', requireAnyPermission('patients.view', 'patients.lookup'), adminController.searchUsers);
   router.get('/users', requireAnyPermission('patients.view', 'patients.lookup'), adminController.listUsers);
+  const patientOtpIpLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    store: createRateLimitStore('admin-patient-otp-ip'),
+  });
+  const patientOtpPhoneLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    store: createRateLimitStore('admin-patient-otp-phone'),
+    keyGenerator(req) {
+      const phone = normalizeLogin(req.body?.phone || '');
+      return createHash('sha256').update(phone || 'missing-phone').digest('hex');
+    },
+  });
+  const patientOtpVerifyIpLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    store: createRateLimitStore('admin-patient-otp-verify-ip'),
+  });
+  router.post('/users/otp', requirePermission('patients.edit'), patientOtpIpLimiter, validate({ body: adminPatientOtpRequestSchema }), patientOtpPhoneLimiter, adminController.sendPatientPhoneOtp);
+  router.post('/users/otp/verify', requirePermission('patients.edit'), patientOtpVerifyIpLimiter, validate({ body: adminPatientOtpVerifySchema }), adminController.verifyPatientPhoneOtp);
+  router.post('/users', requirePermission('patients.edit'), validate({ body: adminPatientCreateSchema }), adminController.createAdminPatient);
   router.get('/users/:userId/lookup', requireAnyPermission('patients.lookup', 'patients.view'), adminController.lookupPatient);
   router.get('/users/:userId', requirePermission('patients.view'), adminController.getPatient);
   router.get('/users/:userId/archive', requireSuperAdmin, adminController.getPatientArchive);

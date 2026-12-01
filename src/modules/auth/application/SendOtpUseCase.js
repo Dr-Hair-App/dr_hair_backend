@@ -1,20 +1,16 @@
-import { createHmac, randomInt } from 'node:crypto';
-import { Otp } from '../domain/Otp.js';
 import { BadRequestError } from '../../../shared/errors/index.js';
-import { config } from '../../../config/env.js';
+import { OtpService } from './OtpService.js';
 import { isValidLogin, normalizeLogin } from '../../../shared/utils/normalize-login.js';
 
 export class SendOtpUseCase {
   constructor({
     otpRepository,
+    otpService,
     smsService,
-    jwtSecret = config.jwt.secret,
-    expiryMinutes = config.otp.expiryMinutes,
   }) {
     this.otpRepository = otpRepository;
+    this.otpService = otpService || new OtpService({ otpRepository });
     this.smsService = smsService;
-    this.jwtSecret = jwtSecret;
-    this.expiryMinutes = expiryMinutes;
   }
 
   async execute({ login }) {
@@ -30,18 +26,7 @@ export class SendOtpUseCase {
       throw new BadRequestError('SMS OTP is available only for phone numbers.');
     }
 
-    const otpCode = String(randomInt(100000, 1000000));
-    const otpHash = this._hashOtp(cleanLogin, otpCode);
-
-    const expiresAt = new Date(Date.now() + this.expiryMinutes * 60 * 1000);
-
-    const otpEntity = new Otp({
-      login: cleanLogin,
-      otpHash,
-      expiresAt,
-    });
-
-    await this.otpRepository.save(otpEntity);
+    const otpCode = await this.otpService.issue({ identity: cleanLogin, purpose: 'login' });
     try {
       await this.smsService.sendOtp(cleanLogin, otpCode);
     } catch (error) {
@@ -54,9 +39,4 @@ export class SendOtpUseCase {
     };
   }
 
-  _hashOtp(login, otp) {
-    return createHmac('sha256', this.jwtSecret)
-      .update(`${login}:${otp}`)
-      .digest('hex');
-  }
 }

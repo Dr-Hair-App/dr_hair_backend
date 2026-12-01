@@ -95,6 +95,9 @@ export class AdminController {
     reviewRepository,
     adminAccountRepository,
     createAdminAccountUseCase,
+    sendPatientPhoneOtpUseCase,
+    verifyPatientPhoneOtpUseCase,
+    createAdminPatientUseCase,
     imageStorage,
     appointmentRepository,
     patientActivityRepository,
@@ -117,6 +120,9 @@ export class AdminController {
     this.reviewRepository = reviewRepository;
     this.adminAccountRepository = adminAccountRepository;
     this.createAdminAccountUseCase = createAdminAccountUseCase;
+    this.sendPatientPhoneOtpUseCase = sendPatientPhoneOtpUseCase;
+    this.verifyPatientPhoneOtpUseCase = verifyPatientPhoneOtpUseCase;
+    this.createAdminPatientUseCase = createAdminPatientUseCase;
     this.imageStorage = imageStorage;
     this.appointmentRepository = appointmentRepository;
     this.patientActivityRepository = patientActivityRepository;
@@ -231,6 +237,60 @@ export class AdminController {
           })),
           segment: result.segment,
         },
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  sendPatientPhoneOtp = async (req, res, next) => {
+    try {
+      const result = await this.sendPatientPhoneOtpUseCase.execute({ phone: req.body?.phone });
+      return sendSuccess(res, { message: result.message, data: { expires_in: config.otp.expirySeconds } });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  verifyPatientPhoneOtp = async (req, res, next) => {
+    try {
+      const result = await this.verifyPatientPhoneOtpUseCase.execute({
+        phone: req.body?.phone,
+        otp: req.body?.otp,
+        adminId: req.user?.id || req.user?.email || req.user?.login,
+      });
+      return sendSuccess(res, {
+        message: 'Phone number verified. This one-time token can be used to create one patient account.',
+        data: {
+          phone: result.phone,
+          verification_token: result.verificationToken,
+          expires_in: result.expiresIn,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  createAdminPatient = async (req, res, next) => {
+    try {
+      const result = await this.createAdminPatientUseCase.execute({
+        ...req.body,
+        verificationToken: req.body?.verification_token,
+        adminId: req.user?.id || req.user?.email || req.user?.login,
+      });
+      const patient = result.user;
+      await this.auditEventRepository?.record?.({
+        actor: String(req.user?.name || req.user?.email || req.user?.login || 'Admin'),
+        action: 'patient.created_by_admin',
+        target: patient.patient_code || `patient_${patient.id}`,
+        targetType: 'User',
+        details: { patientId: patient.id, phone_verified: true },
+      });
+      return sendSuccess(res, {
+        statusCode: 201,
+        message: 'Patient account created successfully.',
+        data: patient.toPublicProfile(),
       });
     } catch (error) {
       next(error);

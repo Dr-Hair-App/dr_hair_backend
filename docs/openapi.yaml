@@ -275,7 +275,8 @@ paths:
   /api/v1/auth/send-signup-otp:
     post:
       tags: [Authentication]
-      summary: Request mobile verification OTP during account creation
+      summary: Send phone OTP for signup and email OTP for password-based signup
+      description: Supply email for password-based signup; social signup uses tempToken and the provider-verified email flow.
       requestBody:
         required: true
         content:
@@ -284,10 +285,13 @@ paths:
               type: object
               properties:
                 phone: { type: string, example: "9876543210" }
+                email: { type: string, format: email }
+                name: { type: string, maxLength: 100 }
+                tempToken: { type: string, description: Optional existing social-signup registration token }
               required: [phone]
       responses:
         '200':
-          description: Signup OTP sent successfully
+          description: Phone and email verification codes sent successfully
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SuccessEnvelope' }
@@ -298,7 +302,7 @@ paths:
   /api/v1/auth/register:
     post:
       tags: [Authentication]
-      summary: Register a new patient account with email, password, and verified phone number
+      summary: Register a new patient account after verifying phone and email OTPs
       requestBody:
         required: true
         content:
@@ -311,8 +315,9 @@ paths:
                 password: { type: string, minLength: 6 }
                 phone: { type: string }
                 otp: { type: string, minLength: 6, maxLength: 6 }
+                email_otp: { type: string, minLength: 6, maxLength: 6 }
                 deviceMetadata: { type: object }
-              required: [name, email, password, phone, otp]
+              required: [name, email, password, phone, otp, email_otp]
       responses:
         '201':
           description: Account created successfully
@@ -402,7 +407,10 @@ paths:
   /api/v1/auth/forgot-password:
     post:
       tags: [Authentication]
-      summary: Request password reset OTP to verified mobile or email
+      summary: Request a password reset code by email
+      description: >-
+        Always returns the same success message for syntactically valid email addresses,
+        whether or not an account exists. Phone numbers are not accepted for password recovery.
       requestBody:
         required: true
         content:
@@ -410,16 +418,25 @@ paths:
             schema:
               type: object
               properties:
-                login: { type: string }
-              required: [login]
+                email: { type: string, format: email, maxLength: 254, description: Registered account email }
+                login: { type: string, format: email, maxLength: 254, description: Legacy alias for email }
+              anyOf:
+                - required: [email]
+                - required: [login]
       responses:
-        '200': { $ref: '#/components/responses/Success' }
+        '200':
+          description: Generic response; does not confirm account registration or delivery
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SuccessEnvelope' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /api/v1/auth/reset-password:
     post:
       tags: [Authentication]
-      summary: Reset account password using verified OTP
+      summary: Reset account password using the emailed OTP
+      description: The code is purpose-scoped, expires after five minutes, and is consumed on successful use. Password reset also revokes existing sessions.
       requestBody:
         required: true
         content:
@@ -427,14 +444,18 @@ paths:
             schema:
               type: object
               properties:
-                login: { type: string }
-                otp: { type: string }
-                newPassword: { type: string, minLength: 6 }
-              required: [login, otp, newPassword]
+                email: { type: string, format: email, maxLength: 254 }
+                login: { type: string, format: email, maxLength: 254, description: Legacy alias for email }
+                otp: { type: string, pattern: '^\\d{6}$' }
+                newPassword: { type: string, minLength: 6, maxLength: 256 }
+              required: [otp, newPassword]
+              anyOf:
+                - required: [email]
+                - required: [login]
       responses:
         '200': { $ref: '#/components/responses/Success' }
         '400': { $ref: '#/components/responses/BadRequest' }
-        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /api/v1/admin-auth/login:
     post:
@@ -2360,6 +2381,61 @@ paths:
         '200': { $ref: '#/components/responses/Success' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Admin]
+      summary: Create a patient account after verifying the phone number
+      description: Requires patients.edit. Name, phone, age, gender, and city are required; email is optional and Jaipur is the only supported city for now. The one-time verification token is bound to the authenticated admin and verified phone, expires after five minutes, and is consumed on patient creation. Patient accounts created here have no password; the patient can use the existing phone sign-in flow.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminPatientCreateRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/admin/users/otp:
+    post:
+      tags: [Admin]
+      summary: Send an OTP to verify a new patient's phone number
+      description: Requires patients.edit. Requests are rate limited by IP and normalized phone. The endpoint never returns the OTP. With OTP_LOCAL_TEST_CODE configured in a non-production local testing environment, it stores only the purpose-bound OTP hash and sends no SMS.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminPatientPhoneRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: SMS delivery is unavailable or local test mode was configured outside a local testing environment }
+
+  /api/v1/admin/users/otp/verify:
+    post:
+      tags: [Admin]
+      summary: Verify a new patient's phone OTP
+      description: Requires patients.edit. A correct six-digit OTP is consumed once and returns a short-lived, one-time verification token bound to this admin and phone number. The token is accepted only by POST /api/v1/admin/users.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminPatientPhoneOtpVerifyRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
 
   /api/v1/admin/users/{userId}:
     parameters:
@@ -4204,6 +4280,31 @@ components:
         city: { type: [string, 'null'], maxLength: 120 }
         occupation: { type: [string, 'null'], maxLength: 120 }
       minProperties: 1
+    AdminPatientPhoneRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        phone: { type: string, pattern: '^(?:\+91|91)?[6-9][0-9]{9}$' }
+      required: [phone]
+    AdminPatientPhoneOtpVerifyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        phone: { type: string, pattern: '^(?:\+91|91)?[6-9][0-9]{9}$' }
+        otp: { type: string, pattern: '^[0-9]{6}$' }
+      required: [phone, otp]
+    AdminPatientCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        phone: { type: string, pattern: '^(?:\+91|91)?[6-9][0-9]{9}$' }
+        email: { type: string, format: email, maxLength: 254 }
+        age: { type: integer, minimum: 1, maximum: 120 }
+        gender: { type: string, enum: [female, male, other] }
+        city: { type: string, enum: [Jaipur] }
+        verification_token: { type: string, minLength: 43, maxLength: 43, pattern: '^[A-Za-z0-9_-]{43}$' }
+      required: [name, phone, age, gender, city, verification_token]
     AdminClinicalReportUpload:
       type: object
       properties:

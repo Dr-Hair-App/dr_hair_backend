@@ -61,8 +61,11 @@ describe('Auth Module - Clean Architecture Tests', () => {
   it('authController.verifyLoginOtp should return assessment status and next_step', async () => {
     const { authController } = container.controllers;
     const { sendOtpUseCase } = container.useCases;
-    await sendOtpUseCase.execute({ login: '9876543210' });
-    const req = { body: { login: '9876543210', otp: sentOtps.get('9876543210') } };
+    // Use a fresh identity so this test is independent of the cooldown asserted by
+    // the earlier send/verify tests in this shared in-memory repository.
+    const login = '919876543201';
+    await sendOtpUseCase.execute({ login });
+    const req = { body: { login, otp: sentOtps.get(login) } };
     let jsonResult = null;
     const res = {
       status(code) {

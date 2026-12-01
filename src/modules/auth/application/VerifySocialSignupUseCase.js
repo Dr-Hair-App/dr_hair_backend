@@ -1,19 +1,21 @@
-import { createHmac } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { BadRequestError, UnauthorizedError, ConflictError } from '../../../shared/errors/index.js';
 import { TokenService } from '../../../shared/utils/token.service.js';
 import { config } from '../../../config/env.js';
 import { isValidLogin, normalizeLogin } from '../../../shared/utils/normalize-login.js';
+import { OtpService } from './OtpService.js';
 
 export class VerifySocialSignupUseCase {
   constructor({
     userRepository,
     otpRepository,
+    otpService,
     sessionRepository,
     jwtSecret = config.jwt.secret,
   }) {
     this.userRepository = userRepository;
     this.otpRepository = otpRepository;
+    this.otpService = otpService || new OtpService({ otpRepository, secret: jwtSecret });
     this.sessionRepository = sessionRepository;
     this.jwtSecret = jwtSecret;
   }
@@ -48,8 +50,11 @@ export class VerifySocialSignupUseCase {
     const existingPhone = await this.userRepository.findByPhone(cleanPhone);
 
     // 3. Verify OTP
-    const codeHash = this._hashOtp(cleanPhone, cleanOtp);
-    const otpResult = await this.otpRepository.verifyAndConsume(cleanPhone, codeHash);
+    const otpResult = await this.otpService.verify({
+      identity: cleanPhone,
+      purpose: 'signup_verification',
+      code: cleanOtp,
+    });
     if (otpResult.status !== 'valid' && otpResult.status !== 'success') {
       if (otpResult.status === 'expired') {
         throw new BadRequestError('Verification code has expired. Please request a new one.');
@@ -133,9 +138,4 @@ export class VerifySocialSignupUseCase {
     };
   }
 
-  _hashOtp(login, otp) {
-    return createHmac('sha256', this.jwtSecret)
-      .update(`${login}:${otp}`)
-      .digest('hex');
-  }
 }
