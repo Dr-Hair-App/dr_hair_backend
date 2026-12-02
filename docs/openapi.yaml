@@ -348,11 +348,14 @@ paths:
               type: object
               properties:
                 provider: { type: string, enum: [google, apple] }
-                providerId: { type: string }
+                id_token: { type: string, description: Google ID token; required for Google sign-in }
+                provider_id: { type: string, description: Provider account ID; used by Apple sign-in }
                 email: { type: string }
                 name: { type: string }
+                age: { type: integer }
+                gender: { type: string }
                 deviceMetadata: { type: object }
-              required: [provider, providerId]
+              required: [provider]
       responses:
         '200':
           description: Social authentication response
