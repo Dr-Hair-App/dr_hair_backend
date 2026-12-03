@@ -106,7 +106,7 @@ test('product media cleanup warnings omit storage keys and provider error detail
   console.warn = (...parts) => lines.push(parts.join(' '));
   try {
     await cleanupUploadedProductFiles(
-      [{ key: `drhair/images/admin/product/${secret}.webp` }],
+      [{ assetId: 'c27b38a4-0d55-44dc-8c82-0b5a5197b062', key: `drhair/images/admin/product/${secret}.webp` }],
       { deleteImage: async () => { throw new Error(`storage request ${secret}`); } },
     );
 

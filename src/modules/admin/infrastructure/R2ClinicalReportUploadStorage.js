@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestError, PayloadTooLargeError } from '../../../shared/errors/index.js';
 import { config } from '../../../config/env.js';
-import { getMediaBucket } from '../../../shared/storage/runtime.js';
+import { environmentScopedMediaKey, getMediaBucket } from '../../../shared/storage/runtime.js';
 import { resolvePatientId } from '../../../shared/utils/patient-code.js';
 import { compressLosslessly, detectImageMime, hasSafeImageDimensions } from '../../media/infrastructure/R2MediaStorage.js';
+import { MediaAssetRepository } from '../../media/infrastructure/MediaAssetRepository.js';
 
 const reportFormats = new Map([
   ['application/pdf', 'pdf'],
@@ -83,6 +84,10 @@ function safeOwnerId(value) {
 }
 
 export class R2ClinicalReportUploadStorage {
+  constructor({ mediaAssetRepository = new MediaAssetRepository() } = {}) {
+    this.mediaAssetRepository = mediaAssetRepository;
+  }
+
   _handleFile(req, file, callback) {
     const bucket = getMediaBucket();
     if (!bucket) return callback(new Error('R2 USER_MEDIA_BUCKET is not configured.'));
@@ -91,7 +96,7 @@ export class R2ClinicalReportUploadStorage {
     if (!format) return callback(new BadRequestError('Upload a supported PDF, Office document, text file, or image report.'));
 
     const id = randomUUID();
-    const key = `drhair/private-reports/user-${ownerId}/${id}.${format}`;
+    const key = environmentScopedMediaKey(`drhair/private-reports/user-${ownerId}/${id}.${format}`);
     const limit = config.upload.maxFileSize;
     const partSize = 5 * 1024 * 1024;
     const maxCompressionCandidateSize = 8 * 1024 * 1024;
@@ -194,46 +199,70 @@ export class R2ClinicalReportUploadStorage {
         const checksum = hash.digest('hex');
         let storedBytes = size;
         let compressed = false;
+        let derivativeKey = null;
+        let derivativeSha256 = null;
         if (compressionCandidate && !rawUploadStarted) {
           const original = Buffer.concat(compressionChunks, size);
           const stored = await compressLosslessly(original, true);
-          const storedKey = stored.compressed ? `${key}.gz` : key;
           storedBytes = stored.buffer.length;
           compressed = stored.compressed;
-          await bucket.put(storedKey, stored.buffer, {
+          await bucket.put(key, original, {
             httpMetadata: { contentType: file.mimetype, cacheControl: 'private, no-store' },
             customMetadata: {
               purpose: 'clinical-report', ownerId, visibility: 'private',
-              originalBytes: String(size), sha256: checksum,
-              scanningStatus: 'not_scanned', compression: compressed ? 'gzip' : 'none',
+              originalBytes: String(size), sha256: checksum, scanningStatus: 'not_scanned',
+              assetId: id, compression: 'none',
             },
           });
-          finish(null, {
-            id, key: storedKey, publicId: storedKey, public_id: storedKey,
-            originalname: String(file.originalname || 'report').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
-            mimetype: file.mimetype, size, bytes: size, storedBytes,
-            sha256: checksum, format, scanningStatus: 'not_scanned', compressed,
-          });
-          return;
-        }
-        if (multipart) {
-          const finalPart = Buffer.concat(bufferedChunks, currentPartSize);
-          if (finalPart.length) parts.push(await multipart.uploadPart(partNumber, finalPart));
-          await multipart.complete(parts);
+          if (compressed) {
+            derivativeKey = `${key}.lossless.gz`;
+            derivativeSha256 = createHash('sha256').update(stored.buffer).digest('hex');
+            await bucket.put(derivativeKey, stored.buffer, {
+              httpMetadata: { contentType: file.mimetype, cacheControl: 'private, no-store' },
+              customMetadata: {
+                purpose: 'clinical-report', ownerId, visibility: 'private', assetId: id,
+                originalBytes: String(size), sha256: checksum, scanningStatus: 'not_scanned', compression: 'gzip',
+              },
+            });
+          }
         } else {
-          const data = Buffer.concat(bufferedChunks, currentPartSize);
-          await bucket.put(key, data, {
-            httpMetadata: { contentType: file.mimetype, cacheControl: 'private, no-store' },
-            customMetadata: {
-              purpose: 'clinical-report', ownerId, visibility: 'private',
-              originalBytes: String(size), sha256: checksum,
-              scanningStatus: 'not_scanned', compression: 'none',
-            },
+          if (multipart) {
+            const finalPart = Buffer.concat(bufferedChunks, currentPartSize);
+            if (finalPart.length) parts.push(await multipart.uploadPart(partNumber, finalPart));
+            await multipart.complete(parts);
+          } else {
+            const data = Buffer.concat(bufferedChunks, currentPartSize);
+            await bucket.put(key, data, {
+              httpMetadata: { contentType: file.mimetype, cacheControl: 'private, no-store' },
+              customMetadata: {
+                purpose: 'clinical-report', ownerId, visibility: 'private', assetId: id,
+                originalBytes: String(size), sha256: checksum,
+                scanningStatus: 'not_scanned', compression: 'none',
+              },
+            });
+          }
+        }
+        try {
+          await this.mediaAssetRepository.create({
+            assetId: id, ownerUserId: ownerId, subjectUserId: ownerId,
+            uploadedByUserId: req.user?.id == null ? null : String(req.user.id),
+            uploadedByRole: req.user?.role || 'admin', bucketKind: 'user',
+            sourceKey: key, derivativeKey, purpose: 'clinical-report', visibility: 'private',
+            sourceMime: file.mimetype, sourceBytes: size, sourceSha256: checksum,
+            derivativeMime: derivativeKey ? file.mimetype : null,
+            derivativeBytes: derivativeKey ? storedBytes : null,
+            derivativeSha256,
+            processingStatus: derivativeKey ? 'reversible_gzip_derivative_ready' : 'source_preserved',
           });
+        } catch (error) {
+          await bucket.delete(key).catch(() => null);
+          if (derivativeKey) await bucket.delete(derivativeKey).catch(() => null);
+          throw error;
         }
 
         finish(null, {
-          id, key, publicId: key, public_id: key,
+          id, assetId: id, key, sourceKey: key, derivativeKey,
+          publicId: id, public_id: id, storageUrl: id,
           originalname: String(file.originalname || 'report').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
           mimetype: file.mimetype, size, bytes: size, storedBytes,
           sha256: checksum, format, scanningStatus: 'not_scanned',
@@ -246,10 +275,12 @@ export class R2ClinicalReportUploadStorage {
     })();
   }
 
-  _removeFile(_req, file, callback) {
+  _removeFile(req, file, callback) {
     const bucket = getMediaBucket();
     if (!bucket || !file.key) return callback(null);
-    bucket.delete(file.key).then(() => callback(null), callback);
+    Promise.all([bucket.delete(file.key), ...(file.derivativeKey ? [bucket.delete(file.derivativeKey)] : [])])
+      .then(() => file.assetId ? this.mediaAssetRepository.markDeleted(file.assetId) : null)
+      .then(() => callback(null), callback);
   }
 }
 

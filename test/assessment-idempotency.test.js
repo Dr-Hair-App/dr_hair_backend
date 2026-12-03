@@ -7,7 +7,7 @@ import { store } from '../src/shared/database/store.js';
 const key = 'a'.repeat(64);
 const hash = 'b'.repeat(64);
 const userId = 98765431;
-const file = (suffix) => ({ photo_front: [{ publicId: `drhair/images/user-${userId}/assessment/${suffix}.jpg`, sha256: hash }] });
+const file = (suffix) => ({ photo_front: [{ publicId: `00000000-0000-4000-8000-${suffix === 'one' ? '000000000001' : suffix === 'two' ? '000000000002' : '000000000003'}`, assetId: `00000000-0000-4000-8000-${suffix === 'one' ? '000000000001' : suffix === 'two' ? '000000000002' : '000000000003'}`, sha256: hash }] });
 
 test('assessment retry and simultaneous submission reuse the patient-scoped result', async (t) => {
   t.after(() => { store.hairTests = store.hairTests.filter((item) => item.userId !== userId); });

@@ -123,6 +123,50 @@ describe('Admin content persistence and permissions', () => {
     assert.equal(afterDelete.payload.data.items.some((item) => item.id === id), false);
   });
 
+  it('publishes banner layout metadata through the existing home content API', async () => {
+    const metadata = {
+      bannerPlacement: 'Home hero',
+      category: 'Personal Care',
+      ctaText: 'Start assessment',
+      heightPercent: 36,
+      contentAlignment: 'left',
+      layers: {
+        title: { x: 6, y: 33, width: 45, height: 27, z: 3, visible: true },
+      },
+    };
+    const created = await api('/admin/content', {
+      actor: 'publisher',
+      method: 'POST',
+      body: {
+        type: 'banner',
+        title: 'API round-trip banner',
+        subtitle: 'App home screen preview',
+        imageUrl: 'https://example.test/home-banner.webp',
+        actionUrl: '/hair-test',
+        placement: 'home',
+        sortOrder: 10,
+        status: 'published',
+        metadata,
+      },
+    });
+    assert.equal(created.response.status, 201);
+    const id = created.payload.data.id;
+
+    const appContent = await api('/content?types=banner&placement=home&limit=100');
+    assert.equal(appContent.response.status, 200);
+    const banner = appContent.payload.data.find((item) => item.id === id);
+    assert.ok(banner, 'published admin banner should be visible to the app endpoint');
+    assert.equal(banner.imageUrl, 'https://example.test/home-banner.webp');
+    assert.equal(banner.actionUrl, '/hair-test');
+    assert.deepEqual(banner.metadata, metadata);
+
+    const deleted = await api(`/admin/content/${encodeURIComponent(id)}`, {
+      actor: 'publisher',
+      method: 'DELETE',
+    });
+    assert.equal(deleted.response.status, 200);
+  });
+
   it('requires the publish permission and explicit consent before a patient story goes live', async () => {
     const missingConsent = await api('/admin/content', {
       actor: 'publisher',

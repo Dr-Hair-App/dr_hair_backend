@@ -115,10 +115,13 @@ test('clinical report R2 upload streams supported document and image formats pri
         }, (error, result) => error ? reject(error) : resolve(result));
       });
       assert.equal(file.bytes, bytes.length);
-      assert.equal(file.storedBytes, stored.at(-1).value.length);
-      assert.equal(file.compressed, stored.at(-1).options.customMetadata.compression === 'gzip');
-      assert.deepEqual(file.compressed ? gunzipSync(stored.at(-1).value) : stored.at(-1).value, bytes);
-      assert.equal(file.key.endsWith('.gz'), file.compressed);
+      const source = stored.find((item) => item.key === file.key);
+      const derivative = file.derivativeKey ? stored.find((item) => item.key === file.derivativeKey) : null;
+      assert.equal(file.storedBytes, derivative?.value.length ?? bytes.length);
+      assert.equal(file.compressed, Boolean(derivative));
+      assert.deepEqual(source.value, bytes, 'the original report remains byte-identical in R2');
+      if (derivative) assert.deepEqual(gunzipSync(derivative.value), bytes);
+      assert.match(file.public_id, /^[a-f0-9-]{36}$/);
       assert.equal(file.scanningStatus, 'not_scanned');
       assert.match(file.key, /^drhair\/private-reports\/user-42\/[a-f0-9-]+\./);
       assert.equal(stored.at(-1).options.customMetadata.visibility, 'private');

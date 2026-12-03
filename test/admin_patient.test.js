@@ -1,6 +1,29 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { after } from 'node:test';
 import { AdminController } from '../src/modules/admin/presentation/admin.controller.js';
+import { store } from '../src/shared/database/store.js';
+
+const makeUploadedReportFile = (assetId) => {
+  const sourceKey = `testing/drhair/private-reports/user-42/${assetId}.pdf`;
+  store.mediaAssets ||= [];
+  store.mediaAssets = store.mediaAssets.filter((asset) => asset.asset_id !== assetId);
+  store.mediaAssets.push({
+    asset_id: assetId, owner_user_id: '42', subject_user_id: '42', bucket_kind: 'user',
+    source_key: sourceKey, derivative_key: null, purpose: 'clinical-report', visibility: 'private',
+    source_mime: 'application/pdf', source_bytes: 512, source_sha256: 'a'.repeat(64),
+    processing_status: 'source_preserved', deleted_at: null,
+  });
+  return {
+    id: assetId, assetId, sourceKey, format: 'pdf', originalname: 'lab.pdf',
+    mimetype: 'application/pdf', size: 512, bytes: 512, storedBytes: 512,
+    sha256: 'a'.repeat(64), scanningStatus: 'not_scanned',
+  };
+};
+
+after(() => {
+  store.mediaAssets = (store.mediaAssets || []).filter((asset) => !String(asset.asset_id).startsWith('test-report-'));
+});
 
 const invoke = async (handler, req) => {
   let statusCode = 200;
@@ -79,11 +102,7 @@ describe('Admin patient record', () => {
       deviceTokenRepository: { listByUserId: async () => [] },
       malwareScanner: { scanClinicalReport: async () => ({ status: 'clean' }) },
     });
-    const file = {
-      id: 'report-uuid', key: 'drhair/private-reports/user-42/report-uuid.pdf',
-      format: 'pdf', originalname: 'lab.pdf', mimetype: 'application/pdf', size: 512,
-      bytes: 512, storedBytes: 512, sha256: 'a'.repeat(64), scanningStatus: 'not_scanned',
-    };
+    const file = makeUploadedReportFile('test-report-consented');
     const request = {
       params: { userId: '42' },
       body: { title: 'Blood test', visibility: 'Shared', patient_consent_confirmed: 'true' },
@@ -99,7 +118,7 @@ describe('Admin patient record', () => {
     assert.equal(result.body.data.notification_delivery.pushSent, 0);
     assert.equal(result.body.data.notification_delivery.pushStatus, 'no_devices');
     assert.equal(notifications.length, 1);
-    assert.deepEqual(notifications[0].destination, { type: 'report', entityId: 'report-uuid' });
+    assert.deepEqual(notifications[0].destination, { type: 'report', entityId: 'test-report-consented' });
 
     const unconsented = await invoke(controller.uploadPatientReport, {
       ...request,
@@ -110,11 +129,7 @@ describe('Admin patient record', () => {
 
 
   it('allows hair test operators to upload private reports but requires share permission for Shared uploads', async () => {
-    const reportFile = {
-      id: 'report-uuid', key: 'drhair/private-reports/user-42/report-uuid.pdf',
-      format: 'pdf', originalname: 'lab.pdf', mimetype: 'application/pdf', size: 512,
-      bytes: 512, storedBytes: 512, sha256: 'a'.repeat(64), scanningStatus: 'not_scanned',
-    };
+    const reportFile = makeUploadedReportFile('test-report-permission');
     const makeController = (savedReports, notifications) => new AdminController({
       userRepository: { findById: async () => patient },
       clinicalReportRepository: { create: async (report) => { savedReports.push(report); return report; } },
@@ -167,15 +182,11 @@ describe('Admin patient record', () => {
     });
     const result = await invoke(controller.uploadPatientReport, {
       params: { userId: '42' }, body: { title: 'Lab report' },
-      file: {
-        id: 'report-uuid', key: 'drhair/private-reports/user-42/report-uuid.pdf',
-        format: 'pdf', originalname: 'lab.pdf', mimetype: 'application/pdf', size: 512,
-        bytes: 512, storedBytes: 512, sha256: 'a'.repeat(64), scanningStatus: 'not_scanned',
-      },
+      file: makeUploadedReportFile('test-report-scan'),
       user: { email: 'doctor@example.test' },
     });
     assert.equal(result.error, undefined);
-    assert.equal(scanInput.key, 'drhair/private-reports/user-42/report-uuid.pdf');
+    assert.equal(scanInput.key, 'testing/drhair/private-reports/user-42/test-report-scan.pdf');
     assert.equal(saved.scanning_status, 'clean');
     assert.equal(result.body.data.scanning_status, 'clean');
   });
@@ -183,16 +194,12 @@ describe('Admin patient record', () => {
   it('blocks patient sharing when a report has no clean malware scan', async () => {
     let created = false;
     let visibilityUpdated = false;
-    const reportFile = {
-      id: 'unscanned-report', key: 'drhair/private-reports/user-42/unscanned-report.pdf',
-      format: 'pdf', originalname: 'lab.pdf', mimetype: 'application/pdf', size: 512,
-      bytes: 512, storedBytes: 512, sha256: 'a'.repeat(64), scanningStatus: 'not_scanned',
-    };
+    const reportFile = makeUploadedReportFile('test-report-unscanned');
     const controller = new AdminController({
       userRepository: { findById: async () => patient },
       clinicalReportRepository: {
         create: async (report) => { created = true; return report; },
-        findByUserIdAndId: async () => ({ id: 'unscanned-report', scanning_status: 'not_scanned' }),
+        findByUserIdAndId: async () => ({ id: 'test-report-unscanned', scanning_status: 'not_scanned' }),
         updateVisibilityWithResult: async () => { visibilityUpdated = true; return { changed: true, report: {} }; },
       },
       malwareScanner: { scanClinicalReport: async () => ({ status: 'not_scanned' }) },
@@ -208,7 +215,7 @@ describe('Admin patient record', () => {
     assert.equal(created, false);
 
     const shareResult = await invoke(controller.updatePatientReportVisibility, {
-      params: { userId: '42', reportId: 'unscanned-report' },
+      params: { userId: '42', reportId: 'test-report-unscanned' },
       body: { visibility: 'Shared', patient_consent_confirmed: true },
       user: { email: 'doctor@example.test' },
     });

@@ -726,7 +726,9 @@ export class AdminController {
   };
 
   uploadPatientReport = async (req, res, next) => {
-    let uploadedAsset = req.file?.key ? { public_id: req.file.key } : null;
+    let uploadedAsset = req.file?.assetId
+      ? { public_id: req.file.assetId, storage_key: req.file.sourceKey || req.file.key }
+      : req.file?.key ? { public_id: req.file.key, storage_key: req.file.key } : null;
     let reportPersisted = false;
     try {
       const patient = await this.userRepository.findById(req.params.userId);
@@ -747,7 +749,7 @@ export class AdminController {
         compress: req.body?.compress_losslessly !== 'false',
       });
       const scanResult = await this.malwareScanner.scanClinicalReport({
-        key: uploadedAsset.public_id,
+        key: uploadedAsset.storage_key || uploadedAsset.public_id,
         mimeType: req.file.mimetype,
         size: req.file.size,
         patientId: patient.id,
@@ -810,7 +812,7 @@ export class AdminController {
       });
     } catch (error) {
       if (uploadedAsset?.public_id && !reportPersisted) {
-        try { await deleteClinicalReport(uploadedAsset.public_id); } catch { /* best-effort cleanup after metadata failure */ }
+        try { await deleteClinicalReport(uploadedAsset.public_id, { ownerUserId: req.params.userId }); } catch { /* best-effort cleanup after metadata failure */ }
       }
       next(error);
     }
@@ -924,18 +926,17 @@ export class AdminController {
       const photo = assessment?.scalp_photos?.[photoIndex];
       if (!photo || typeof photo.url !== 'string' || typeof photo.file_name !== 'string') throw new NotFoundError('Scalp photo not found.');
 
-      const allowedFolders = [
-        `user-${patient.id}/assessment/`,
-        'scalp/',
-      ];
-      if (!allowedFolders.some((folder) => photo.file_name.startsWith(folder)) || photo.file_name.includes('..')) {
+      const isAssetId = /^[a-f\d-]{36}$/i.test(String(photo.file_name || ''));
+      const isLegacyPatientKey = String(photo.file_name || '').replace(/^(production|testing)\//, '')
+        .startsWith(`drhair/images/user-${Number(patient.id)}/assessment/`);
+      if ((!isAssetId && !isLegacyPatientKey) || photo.file_name.includes('..')) {
         throw new BadRequestError('This scalp photo is not stored in an approved patient-upload folder.');
       }
 
       const removed = await this.hairTestRepository.removeScalpPhoto(patient.id, assessmentId, photoIndex, photo.url);
       if (!removed) throw new NotFoundError('Scalp photo was already removed. Refresh the patient record.');
       try {
-        await this.imageStorage.deleteImage(photo.file_name, { deliveryType: photo.delivery_type || 'upload' });
+        await this.imageStorage.deleteImage(photo.file_name, { deliveryType: photo.delivery_type || 'upload', ownerUserId: patient.id });
       } catch {
         await this.hairTestRepository.restoreScalpPhoto(patient.id, assessmentId, photoIndex, removed);
         throw new AppError('The photo could not be deleted from storage. The assessment reference was restored; retry later.', 503);

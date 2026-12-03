@@ -21,7 +21,7 @@ const profileKeyFromUrl = (profileUrl) => {
   }
   let key;
   try {
-    key = parsed.pathname.slice(parsed.pathname.indexOf(marker) + marker.length).split('/').map(decodeURIComponent).join('/');
+    key = decodeURIComponent(parsed.pathname.slice(parsed.pathname.indexOf(marker) + marker.length).split('/')[0]);
   } catch {
     throw new BadRequestError('profile_url contains an invalid media key.');
   }
@@ -112,7 +112,7 @@ export class UpdateProfileUseCase {
       : null;
     const updatedUser = await this.userRepository.update(userId, updatePayload);
     if (previousProfileKey && previousProfileKey !== nextProfileKey) {
-      await this.imageStorage.deleteImage(previousProfileKey).catch(() => null);
+      await this.imageStorage.deleteImage(previousProfileKey, { ownerUserId: userId }).catch(() => null);
     }
 
     return {

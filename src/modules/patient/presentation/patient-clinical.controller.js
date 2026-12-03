@@ -708,17 +708,16 @@ export class PatientClinicalController {
       if (!body.date || Number.isNaN(date.getTime())) throw new BadRequestError('A valid check-in date is required.');
       if (!Array.isArray(photos) || photos.length < 1 || photos.length > 3) throw new BadRequestError('Attach one to three progress photos uploaded through the media API.');
       const seenAngles = new Set();
-      const ownedPrefix = `drhair/images/user-${userId}/progress/`;
       for (const photo of photos) {
         const angle = String(photo?.angle || '').toLowerCase();
         const publicId = String(photo?.public_id || '').trim();
         if (!allowedAngles.has(angle) || seenAngles.has(angle)) throw new BadRequestError('Each photo needs one unique front, top, or back angle.');
-        if (!publicId.startsWith(ownedPrefix) || publicId.includes('..')) {
+        if (!/^[a-f\d-]{36}$/i.test(publicId)) {
           throw new BadRequestError('Progress photos must be uploaded to this patient’s progress media folder.');
         }
         let asset = req._directProgressAssets?.get(publicId);
         if (!asset) {
-          try { asset = await this.imageStorage.getAuthenticatedImage(publicId); }
+          try { asset = await this.imageStorage.getAuthenticatedImage(publicId, { ownerUserId: userId }); }
           catch { throw new BadRequestError('Progress photos must reference private images uploaded to this patient’s progress media folder.'); }
         }
         if (asset.type !== 'authenticated' || asset.public_id !== publicId || !Number.isFinite(asset.bytes) || asset.bytes <= 0) {
@@ -755,12 +754,12 @@ export class PatientClinicalController {
         const retainedIds = new Set((result.item.photos || []).map((photo) => photo.public_id));
         await Promise.all(cleanPhotos
           .filter((photo) => !retainedIds.has(photo.public_id))
-          .map((photo) => this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type }).catch(() => null)));
+          .map((photo) => this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type, ownerUserId: userId }).catch(() => null)));
       }
       return sendSuccess(res, { message: 'Progress check-in saved to your clinical record.', statusCode: result.created ? 201 : 200, data: { item: await progressCheckInResponse(result.item, this.imageStorage) } });
     } catch (error) {
       if (!persisted && cleanPhotos.length > 0) {
-        await Promise.all(cleanPhotos.map((photo) => this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type }).catch(() => null)));
+        await Promise.all(cleanPhotos.map((photo) => this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type, ownerUserId: userId }).catch(() => null)));
         if (req._directProgressAssets) {
           req._patientMediaCleanedKeys = new Set(cleanPhotos.map((photo) => photo.public_id));
         }
@@ -776,7 +775,7 @@ export class PatientClinicalController {
       const photo = await this.progressCheckInRepository.removePhoto(req.user.id, req.params.checkInId, angle);
       if (!photo) throw new NotFoundError('Progress photo was not found.');
       try {
-        await this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type || 'upload' });
+        await this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type || 'upload', ownerUserId: userId });
       } catch {
         await this.progressCheckInRepository.restorePhoto(req.user.id, req.params.checkInId, photo);
         throw new AppError('The photo could not be deleted from storage. The clinical record was restored; retry later.', 503);
@@ -797,7 +796,7 @@ export class PatientClinicalController {
       if (Array.isArray(checkIn.photos)) {
         await Promise.all(
           checkIn.photos.map((photo) =>
-            this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type || 'authenticated' }).catch(() => null)
+            this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type || 'authenticated', ownerUserId: userId }).catch(() => null)
           )
         );
       }

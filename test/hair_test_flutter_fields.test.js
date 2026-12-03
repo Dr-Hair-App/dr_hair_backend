@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { BadRequestError, UnauthorizedError } from '../src/shared/errors/index.js';
 import { SubmitHairTestUseCase } from '../src/modules/hair_test/application/SubmitHairTestUseCase.js';
 
+const assetId = (digit) => `${digit}58e456e-a8a6-43c5-90fb-c4feec98f6b0`;
+
 describe('Flutter hair assessment fields', () => {
   it('persists the current mobile questionnaire answers against the authenticated account', async () => {
     let saved;
@@ -40,22 +42,20 @@ describe('Flutter hair assessment fields', () => {
 
   it('persists original and optimized R2 file parts from the combined submit request', async () => {
     let saved;
-    const keys = [
-      'drhair/images/user-42/assessment/original.jpg',
-      'drhair/images/user-42/assessment/optimized.webp',
-    ];
+    const keys = [assetId('1'), assetId('2')];
     const useCase = new SubmitHairTestUseCase({
       hairTestRepository: {
         create: async (data) => { saved = data; return { ...data, reference_no: 'HT-2026-0002' }; },
       },
       imageStorage: {
-        async getAuthenticatedImage(publicId) {
+        async getAuthenticatedImage(publicId, options) {
+          assert.equal(options.ownerUserId, '42');
           return {
             public_id: publicId,
             type: 'authenticated',
             secure_url: `https://api.drhair.local/api/v1/media/assets/${encodeURIComponent(publicId)}?sig=test`,
-            format: publicId.endsWith('.webp') ? 'webp' : 'jpg',
-            bytes: publicId.endsWith('.webp') ? 400 : 2_000_000,
+            format: publicId === keys[1] ? 'webp' : 'jpg',
+            bytes: publicId === keys[1] ? 400 : 2_000_000,
           };
         },
         async deleteImage() {},
@@ -108,7 +108,7 @@ describe('Flutter hair assessment fields', () => {
       formData: { full_name: 'Synthetic Patient' },
       files: Object.fromEntries(angles.map((angle) => [
         `photo_${angle}`,
-        [{ publicId: `drhair/images/user-42/assessment/${angle}.jpg` }],
+        [{ publicId: assetId(String(angles.indexOf(angle) + 1)) }],
       ])),
     });
 
@@ -129,7 +129,7 @@ describe('Flutter hair assessment fields', () => {
       },
     });
     const files = Object.fromEntries(['front', 'top', 'back'].map((angle) => [
-      `photo_${angle}`, [{ publicId: `drhair/images/user-42/assessment/${angle}.jpg` }],
+      `photo_${angle}`, [{ publicId: assetId(String(['front', 'top', 'back'].indexOf(angle) + 1)) }],
     ]));
     await useCase.execute({ userId: '42', formData: {
       full_name: 'Test Patient',
@@ -156,7 +156,7 @@ describe('Flutter hair assessment fields', () => {
       userId: '42',
       formData: { full_name: 'Patient Name' },
       files: {
-        photo_front: [{ publicId: 'drhair/images/user-43/assessment/other.jpg' }],
+        photo_front: [{ publicId: assetId('4') }],
       },
     }), UnauthorizedError);
   });
@@ -176,11 +176,11 @@ describe('Flutter hair assessment fields', () => {
         allergy_status: 'Yes, I have allergies',
         allergy_details: '',
       },
-      files: { photo_front: [{ publicId: 'drhair/images/user-42/assessment/orphan.jpg' }] },
+      files: { photo_front: [{ publicId: assetId('5') }] },
     }), BadRequestError);
     assert.deepEqual(deleted, [{
-      key: 'drhair/images/user-42/assessment/orphan.jpg',
-      options: { deliveryType: 'authenticated' },
+      key: assetId('5'),
+      options: { deliveryType: 'authenticated', ownerUserId: '42' },
     }]);
   });
 });

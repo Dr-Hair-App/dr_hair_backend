@@ -3587,6 +3587,10 @@ paths:
         - name: type
           in: query
           schema: { type: string, enum: [banner, faq, tip, story, home_placement] }
+        - name: types
+          in: query
+          description: Comma-separated content types to return, for example banner,tip,faq.
+          schema: { type: string }
         - name: placement
           in: query
           schema: { type: string, enum: [home, reels, care, explore, all] }
@@ -3664,6 +3668,10 @@ paths:
                 placement: { type: string, enum: [home, reels, care, explore, all], default: 'home' }
                 status: { type: string, enum: [draft, review, published, hidden, archived], default: 'draft' }
                 sortOrder: { type: integer, default: 0 }
+                metadata:
+                  type: object
+                  additionalProperties: true
+                  description: Banner presentation settings and mobile home-screen layer layout returned by the published content API.
                 patient_consent_confirmed: { type: boolean, description: Required to publish patient stories. }
           multipart/form-data:
             schema:

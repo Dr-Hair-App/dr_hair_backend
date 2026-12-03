@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const openApi = fs.readFileSync(path.join(root, 'docs/openapi.yaml'), 'utf8');
+const openApi = fs.readFileSync(path.join(root, 'docs/openapi.yaml'), 'utf8').replace(/\r\n/g, '\n');
 
 const extractPathOperation = (pathname, method) => {
   const pathHeading = `  ${pathname}:`;

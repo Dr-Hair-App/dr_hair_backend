@@ -1,13 +1,20 @@
-import { randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { getBucketsForKey, getMediaBucket } from '../../../shared/storage/runtime.js';
-import { createPrivateDownloadUrl, detectImageMime, hasSafeImageDimensions, optimizeImageForStorage, R2MediaStorage } from './R2MediaStorage.js';
+import { createPrivateDownloadUrl, detectImageMime, hasSafeImageDimensions, R2MediaStorage } from './R2MediaStorage.js';
+import { MediaAssetRepository } from './MediaAssetRepository.js';
 
 const mimeByFormat = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif' };
 const formatFor = (type) => Object.entries(mimeByFormat).find(([, mime]) => mime === type)?.[0] || 'bin';
 
 export class R2ImageStorage {
+  constructor({ mediaAssetRepository = new MediaAssetRepository() } = {}) {
+    this.mediaAssetRepository = mediaAssetRepository;
+  }
+
   async hasOwnedProfileImage(publicId, userId) {
-    const key = String(publicId || '');
+    const indexed = await this.mediaAssetRepository.findOwnedById(publicId, userId);
+    if (indexed) return indexed.bucketKind === 'user' && indexed.purpose === 'profile';
+    const key = String(publicId || '').replace(/^(production|testing)\//, '');
     const ownedPrefixes = [
       `drhair/images/profiles/user-${Number(userId)}.`,
       `drhair/images/user-${Number(userId)}/profile/`,
@@ -26,9 +33,7 @@ export class R2ImageStorage {
 
   async uploadImage(buffer, subfolder, publicId, { deliveryType = 'public', contentType = 'image/jpeg' } = {}) {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new Error('An image buffer is required for R2 upload.');
-    const bucket = getMediaBucket();
-    if (!bucket) throw new Error('R2 MEDIA_BUCKET is not configured.');
-    const folder = String(subfolder || 'images').replace(/[^a-zA-Z0-9/_-]/g, '').replace(/^\/+|\/+$/g, '');
+    let folder = String(subfolder || 'images').replace(/[^a-zA-Z0-9/_-]/g, '').replace(/^\/+|\/+$/g, '');
     const normalizedContentType = contentType === 'image/jpg' ? 'image/jpeg' : contentType;
     if (!Object.values(mimeByFormat).includes(normalizedContentType)) throw new Error('Unsupported R2 image content type.');
     if (detectImageMime(buffer.subarray(0, 32)) !== normalizedContentType) {
@@ -37,19 +42,48 @@ export class R2ImageStorage {
     if (!hasSafeImageDimensions(normalizedContentType, buffer.subarray(0, Math.min(buffer.length, 2 * 1024 * 1024)))) {
       throw new Error('The image dimensions could not be verified or exceed the 40 megapixel upload limit.');
     }
-    let key = String(publicId || '').startsWith('drhair/') ? publicId : `drhair/images/${folder}/${publicId ? `${publicId}.${formatFor(normalizedContentType)}` : `${randomUUID()}.${formatFor(normalizedContentType)}`}`;
-    const purpose = key.includes('/assessment/') ? 'assessment' : key.includes('/progress/') ? 'progress' : key.includes('/profile') ? 'profile' : 'generated';
-    const optimized = await optimizeImageForStorage(buffer, normalizedContentType, undefined, { preserveSource: ['assessment', 'progress'].includes(purpose) });
-    const format = optimized.format;
-    if (optimized.compressed) key = key.replace(/\.[^.]+$/, '.webp');
-    const visibility = deliveryType === 'private' || deliveryType === 'authenticated' ? 'private' : 'public';
-    await bucket.put(key, optimized.buffer, { httpMetadata: { contentType: optimized.contentType, cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400' }, customMetadata: { purpose, ownerId: key.match(/user-(\d+)/)?.[1] || '', visibility, originalBytes: String(optimized.originalBytes), compressed: String(optimized.compressed), processingStatus: optimized.processingStatus } });
-    const secureUrl = visibility === 'private' ? createPrivateDownloadUrl(key, format) : new R2MediaStorage().createPublicUrl(key);
-    return { publicId: key, secureUrl, storageUrl: key, deliveryType, format };
+    const ownerId = folder.match(/user-(\d+)/)?.[1] || String(publicId || '').match(/user-(\d+)/)?.[1];
+    if (!ownerId) throw new Error('A patient ID is required for a user media upload.');
+    if (folder === 'profiles') folder = `user-${ownerId}/profile`;
+    else if (!folder.startsWith('user-')) folder = `user-${ownerId}/${folder}`;
+    const purpose = folder.includes('/assessment') ? 'assessment' : folder.includes('/progress') ? 'progress' : folder.includes('/profile') ? 'profile' : 'general';
+    const storage = new R2MediaStorage({ mediaAssetRepository: this.mediaAssetRepository });
+    const uploaded = await new Promise((resolve, reject) => storage._handleFile({
+      headers: { 'x-media-purpose': purpose },
+      user: { id: ownerId, role: 'user' },
+      params: {},
+    }, {
+      fieldname: 'file',
+      originalname: publicId || `upload.${formatFor(normalizedContentType)}`,
+      mimetype: normalizedContentType,
+      stream: Readable.from([buffer]),
+    }, (error, file) => error ? reject(error) : resolve(file)));
+    const visibility = deliveryType === 'private' || deliveryType === 'authenticated' ? 'private' : uploaded.deliveryType;
+    return {
+      ...uploaded,
+      publicId: uploaded.assetId,
+      storageUrl: uploaded.assetId,
+      deliveryType: visibility,
+      format: uploaded.deliveryFormat || uploaded.format,
+      secureUrl: visibility === 'private' ? createPrivateDownloadUrl(uploaded.assetId, uploaded.deliveryFormat || uploaded.format) : uploaded.secureUrl,
+    };
   }
 
-  async deleteImage(publicId) {
+  async deleteImage(publicId, { ownerUserId = null, isAdmin = false } = {}) {
     if (typeof publicId !== 'string' || !publicId.trim()) throw new Error('An R2 object key is required for deletion.');
+    const indexed = await this.mediaAssetRepository.findById(publicId);
+    if (indexed) {
+      if (indexed.bucketKind === 'user' && (!ownerUserId || indexed.ownerUserId !== String(ownerUserId))) {
+        throw new Error('Only the media owner can delete this asset.');
+      }
+      if (indexed.bucketKind === 'admin' && !isAdmin) throw new Error('Admin permission is required to delete this media.');
+      const bucket = indexed.bucketKind === 'admin' ? getBucketsForKey(indexed.sourceKey)[0] : getMediaBucket();
+      if (!bucket) throw new Error(indexed.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+      await bucket.delete(indexed.sourceKey);
+      if (indexed.derivativeKey) await bucket.delete(indexed.derivativeKey);
+      await this.mediaAssetRepository.markDeleted(indexed.assetId);
+      return { result: 'ok' };
+    }
     const buckets = getBucketsForKey(publicId);
     if (!buckets.length) throw new Error('R2 USER_MEDIA_BUCKET is not configured.');
     for (const bucket of buckets) {
@@ -63,7 +97,27 @@ export class R2ImageStorage {
 
   createPrivateDownloadUrl(publicId, format, options = {}) { return createPrivateDownloadUrl(publicId, format, options); }
 
-  async getAuthenticatedImage(publicId) {
+  async getAuthenticatedImage(publicId, { ownerUserId = null } = {}) {
+    const indexed = await this.mediaAssetRepository.findById(publicId);
+    if (indexed) {
+      if (indexed.bucketKind !== 'user' || indexed.visibility !== 'private' || !['assessment', 'progress'].includes(indexed.purpose)
+        || !ownerUserId || indexed.ownerUserId !== String(ownerUserId)) {
+        throw Object.assign(new Error('Private R2 image was not found.'), { status: 404 });
+      }
+      const bucket = getMediaBucket();
+      const object = await bucket?.get(indexed.sourceKey);
+      if (!object) throw Object.assign(new Error('Private R2 image was not found.'), { status: 404 });
+      const format = formatFor(indexed.sourceMime);
+      return {
+        public_id: indexed.assetId,
+        asset_id: indexed.assetId,
+        type: 'authenticated',
+        bytes: indexed.sourceBytes,
+        format,
+        secure_url: createPrivateDownloadUrl(indexed.assetId, format),
+        resource_type: 'image',
+      };
+    }
     let object = null;
     for (const bucket of getBucketsForKey(publicId)) {
       object = await bucket.get(publicId);
@@ -76,7 +130,21 @@ export class R2ImageStorage {
     return { public_id: publicId, asset_id: publicId, type: 'authenticated', bytes: object.size, format, secure_url: createPrivateDownloadUrl(publicId, format), resource_type: 'image' };
   }
 
-  async downloadAuthenticatedImage(publicId, format, { maxBytes = 2 * 1024 * 1024 } = {}) {
+  async downloadAuthenticatedImage(publicId, format, { maxBytes = 2 * 1024 * 1024, ownerUserId = null } = {}) {
+    const indexed = await this.mediaAssetRepository.findById(publicId);
+    if (indexed) {
+      if (indexed.bucketKind !== 'user' || indexed.visibility !== 'private' || !ownerUserId || indexed.ownerUserId !== String(ownerUserId)) {
+        throw new Error('Private image was not found.');
+      }
+      const sourceFormat = formatFor(indexed.sourceMime);
+      if (format && String(format).toLowerCase() !== sourceFormat) throw new Error('Private image format is not supported for AI analysis.');
+      if (indexed.sourceBytes <= 0 || indexed.sourceBytes > maxBytes) throw new Error('Private image is empty or exceeds the AI analysis size limit.');
+      const object = await getMediaBucket()?.get(indexed.sourceKey);
+      if (!object) throw new Error('Private image was not found.');
+      const data = Buffer.from(await object.arrayBuffer());
+      if (data.length > maxBytes || object.httpMetadata?.contentType !== indexed.sourceMime) throw new Error('Private image exceeds the AI analysis size limit.');
+      return { data: data.toString('base64'), mimeType: indexed.sourceMime };
+    }
     let object = null;
     for (const bucket of getBucketsForKey(publicId)) {
       object = await bucket.get(publicId);

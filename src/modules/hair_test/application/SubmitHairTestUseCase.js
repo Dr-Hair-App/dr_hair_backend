@@ -48,13 +48,12 @@ export class SubmitHairTestUseCase {
     try {
       return await this._execute(input);
     } catch (error) {
-      const userPrefix = `drhair/images/user-${Number(input?.userId)}/assessment/`;
       const uploaded = Object.values(input?.files || {}).flat().filter((file) =>
-        (file?.publicId || file?.key || '').startsWith(userPrefix));
+        /^[a-f\d-]{36}$/i.test(String(file?.assetId || file?.publicId || '')));
       if (typeof this.imageStorage?.deleteImage === 'function') {
         await Promise.all(uploaded.map((file) => this.imageStorage.deleteImage(
           file.publicId || file.key,
-          { deliveryType: 'authenticated' },
+          { deliveryType: 'authenticated', ownerUserId: input?.userId },
         ).catch(() => null)));
       }
       throw error;
@@ -81,11 +80,10 @@ export class SubmitHairTestUseCase {
         );
       }
       const retained = new Set((existing.scalp_photos || []).flatMap((photo) => [photo.file_name, photo.optimized_file_name]).filter(Boolean));
-      const prefix = `drhair/images/user-${Number(userId)}/assessment/`;
       const uploads = Object.values(files).flat().map((file) => file.publicId || file.key)
-        .filter((key) => typeof key === 'string' && key.startsWith(prefix) && !retained.has(key));
+        .filter((key) => typeof key === 'string' && /^[a-f\d-]{36}$/i.test(key) && !retained.has(key));
       if (typeof this.imageStorage?.deleteImage === 'function') {
-        await Promise.all(uploads.map((key) => this.imageStorage.deleteImage(key, { deliveryType: 'authenticated' }).catch(() => null)));
+        await Promise.all(uploads.map((key) => this.imageStorage.deleteImage(key, { deliveryType: 'authenticated', ownerUserId: userId }).catch(() => null)));
       }
       return { message: 'Assessment already submitted.', reference_no: existing.reference_no, test: publicAssessment(existing),
         ai_assessment: existing.ai_assessment, ai_assessment_status: existing.ai_assessment_status };
@@ -176,8 +174,7 @@ export class SubmitHairTestUseCase {
           throw new BadRequestError(`${field} contains an invalid media key.`);
         }
       }
-      const ownedFolder = `drhair/images/user-${userId}/assessment/`;
-      if (!publicId || !publicId.startsWith(ownedFolder) || publicId.includes('..')) {
+      if (!publicId || publicId.includes('..')) {
         throw new UnauthorizedError(`${field} must belong to the authenticated patient's assessment uploads.`);
       }
       if (typeof this.imageStorage?.getAuthenticatedImage !== 'function') {
@@ -185,7 +182,7 @@ export class SubmitHairTestUseCase {
       }
       let asset;
       try {
-        asset = await this.imageStorage.getAuthenticatedImage(publicId);
+        asset = await this.imageStorage.getAuthenticatedImage(publicId, { ownerUserId: userId });
       } catch {
         throw new BadRequestError(`${field} must reference a private image uploaded for this assessment.`);
       }
@@ -222,11 +219,12 @@ export class SubmitHairTestUseCase {
           const persistUploadedFile = async (file, fieldName) => {
             if (file.publicId || file.key) {
               const publicId = file.publicId || file.key;
-              const expectedPrefix = `drhair/images/user-${Number(userId)}/assessment/`;
-              if (!publicId.startsWith(expectedPrefix)) {
+              let asset;
+              try {
+                asset = await this.imageStorage.getAuthenticatedImage(publicId, { ownerUserId: userId });
+              } catch {
                 throw new UnauthorizedError(`${fieldName} must belong to the authenticated patient's assessment uploads.`);
               }
-              const asset = await this.imageStorage.getAuthenticatedImage(publicId);
               stagedPhotoKeys.add(publicId);
               return {
                 file_name: publicId,
@@ -244,7 +242,7 @@ export class SubmitHairTestUseCase {
               { deliveryType: 'authenticated', contentType: file.mimetype || 'image/jpeg' },
             );
             stagedPhotoKeys.add(uploaded.publicId);
-            const asset = await this.imageStorage.getAuthenticatedImage?.(uploaded.publicId);
+            const asset = await this.imageStorage.getAuthenticatedImage?.(uploaded.publicId, { ownerUserId: userId });
             return {
               file_name: uploaded.publicId,
               url: asset?.secure_url || uploaded.secureUrl || uploaded.storageUrl,
@@ -306,7 +304,7 @@ export class SubmitHairTestUseCase {
       const resolvedPhotos = await Promise.all(photoTasks.map((task) => task()));
       scalpPhotos.push(...resolvedPhotos);
     } catch (error) {
-      await Promise.all([...stagedPhotoKeys].map((key) => this.imageStorage.deleteImage(key, { deliveryType: 'authenticated' }).catch(() => null)));
+      await Promise.all([...stagedPhotoKeys].map((key) => this.imageStorage.deleteImage(key, { deliveryType: 'authenticated', ownerUserId: userId }).catch(() => null)));
       throw error;
     }
 
@@ -377,7 +375,7 @@ export class SubmitHairTestUseCase {
           return concurrentSubmission;
         }
       }
-      await Promise.all([...stagedPhotoKeys].map((key) => this.imageStorage.deleteImage(key, { deliveryType: 'authenticated' }).catch(() => null)));
+      await Promise.all([...stagedPhotoKeys].map((key) => this.imageStorage.deleteImage(key, { deliveryType: 'authenticated', ownerUserId: userId }).catch(() => null)));
       throw error;
     }
 

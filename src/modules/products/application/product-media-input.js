@@ -66,20 +66,24 @@ function withEditableImageMetadata(saved, request) {
 }
 
 function normalizeUploadedImage(file, request) {
-  if (!file || !isManagedProductR2Key(file.key) || file.publicId !== file.key || !file.secureUrl) {
+  const assetId = file?.assetId;
+  if (!file || !isManagedProductR2Key(file.key) || !/^[a-f\d-]{36}$/i.test(String(assetId || '')) || file.publicId !== assetId || !file.secureUrl) {
     throw new BadRequestError('The uploaded product image could not be verified.');
   }
   const altText = normalizeAltText(request.altText ?? request.alt_text);
   return {
     name: file.originalName || file.originalname || 'Product image',
     url: file.secureUrl,
-    public_id: file.key,
-    asset_id: file.key,
-    storage_url: file.key,
+    public_id: assetId,
+    asset_id: assetId,
+    storage_url: assetId,
     kind: 'image',
-    format: file.format,
+    format: file.deliveryFormat || file.format,
     mime_type: file.mimetype,
     bytes: file.bytes,
+    source_bytes: file.originalBytes || file.bytes,
+    compressed: file.compressed === true,
+    processing_status: file.processingStatus || 'source_preserved',
     ...(altText !== undefined ? { altText } : {}),
     ...(typeof request.isPrimary === 'boolean' ? { isPrimary: request.isPrimary } : {}),
   };
@@ -149,10 +153,10 @@ export function resolveProductMediaInput(payload, uploadedFiles = [], existing =
 
 export async function cleanupUploadedProductFiles(files, imageStorage) {
   const keys = [...new Set((Array.isArray(files) ? files : [])
-    .map((file) => file?.key)
-    .filter((key) => isManagedProductR2Key(key)))];
+    .filter((file) => isManagedProductR2Key(file?.key) && /^[a-f\d-]{36}$/i.test(String(file?.assetId || '')))
+    .map((file) => file.assetId))];
   if (!imageStorage || !keys.length) return;
-  const results = await Promise.allSettled(keys.map((key) => imageStorage.deleteImage(key)));
+  const results = await Promise.allSettled(keys.map((assetId) => imageStorage.deleteImage(assetId, { isAdmin: true })));
   for (const result of results) {
     if (result.status === 'rejected') {
       console.warn('[product-media-cleanup] Uploaded image cleanup failed.', {

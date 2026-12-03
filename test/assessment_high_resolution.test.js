@@ -83,11 +83,11 @@ test('assessment rejects a high-resolution original without a smaller validated 
     userId: '42',
     formData: { full_name: 'Patient' },
     files: {
-      photo_front: [{ key: 'drhair/images/user-42/assessment/front.png', width: 8000, height: 6000 }],
+      photo_front: [{ assetId: '00000000-0000-4000-8000-000000000042', publicId: '00000000-0000-4000-8000-000000000042', key: 'testing/drhair/images/user-42/assessment/front.png', width: 8000, height: 6000 }],
     },
   }), BadRequestError);
   assert.equal(persisted, false);
-  assert.deepEqual(deleted, ['drhair/images/user-42/assessment/front.png']);
+  assert.deepEqual(deleted, ['00000000-0000-4000-8000-000000000042']);
 });
 
 test('assessment accepts a high-resolution original paired with a smaller optimized derivative', async () => {

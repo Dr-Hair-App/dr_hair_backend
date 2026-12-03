@@ -36,7 +36,7 @@ export class UpdateProductUseCase {
       if (!this.imageStorage || !this.mediaReferenceRepository) return;
       if (await this.mediaReferenceRepository.isReferenced(key)) return;
       try {
-        await this.imageStorage.deleteImage(key);
+        await this.imageStorage.deleteImage(key, { isAdmin: true });
       } catch (error) {
         console.warn('[media-cleanup] Removed product image could not be deleted from R2.', {
           errorType: error instanceof Error ? error.constructor?.name || 'Error' : 'UnknownError',

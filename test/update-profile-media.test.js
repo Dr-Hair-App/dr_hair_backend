@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { UpdateProfileUseCase } from '../src/modules/users/application/UpdateProfileUseCase.js';
 import { config } from '../src/config/env.js';
 
-const profileUrl = (key) => `${config.baseUrl.replace(/\/$/, '')}/api/v1/media/assets/${key.split('/').map(encodeURIComponent).join('/')}`;
+const profileAssetId = 'd58e456e-a8a6-43c5-90fb-c4feec98f6b0';
+const profileUrl = (assetId) => `${config.baseUrl.replace(/\/$/, '')}/api/v1/media/assets/${assetId}`;
 
 test('profile update accepts an uploaded image in the current owner-scoped profile folder', async () => {
   let update;
@@ -13,8 +14,8 @@ test('profile update accepts an uploaded image in the current owner-scoped profi
       async update(_id, payload) { update = payload; return payload; },
     },
     imageStorage: {
-      async hasOwnedProfileImage(key, userId) {
-        return key === 'drhair/images/user-42/profile/avatar.webp' && userId === 42;
+      async hasOwnedProfileImage(assetId, userId) {
+        return assetId === profileAssetId && userId === 42;
       },
     },
   });
@@ -24,11 +25,11 @@ test('profile update accepts an uploaded image in the current owner-scoped profi
     name: 'Patient',
     email: 'patient@example.com',
     contact: '9876543210',
-    profileUrl: profileUrl('drhair/images/user-42/profile/avatar.webp'),
+    profileUrl: profileUrl(profileAssetId),
     verifiedLogin: '9876543210',
   });
 
-  assert.equal(update.profile_url, profileUrl('drhair/images/user-42/profile/avatar.webp'));
+  assert.equal(update.profile_url, profileUrl(profileAssetId));
 });
 
 test('profile update rejects profile URLs for missing or another user’s R2 assets', async () => {
@@ -46,7 +47,7 @@ test('profile update rejects profile URLs for missing or another user’s R2 ass
     name: 'Patient',
     email: 'patient@example.com',
     contact: '9876543210',
-    profileUrl: profileUrl('drhair/images/user-42/profile/not-uploaded.webp'),
+    profileUrl: profileUrl('f38e456e-a8a6-43c5-90fb-c4feec98f6b0'),
     verifiedLogin: '9876543210',
   }), /does not belong to this account/);
   assert.equal(updateCalled, false);

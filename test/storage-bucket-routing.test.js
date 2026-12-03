@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clearStorageBindings, getBucketsForKey, getMediaBucket, getUploadBucket, setStorageBindings } from '../src/shared/storage/runtime.js';
+import { clearStorageBindings, environmentScopedMediaKey, getBucketsForKey, getMediaBucket, getUploadBucket, setStorageBindings } from '../src/shared/storage/runtime.js';
+
+test('one R2 bucket is shared with separate production and testing object namespaces', (t) => {
+  const bucket = { put() {} };
+  setStorageBindings({ R2_MEDIA_BUCKET: bucket, DRHAIR_DEPLOYMENT_ENV: 'testing' });
+  t.after(clearStorageBindings);
+
+  assert.equal(getMediaBucket(), bucket);
+  assert.equal(getUploadBucket({ isAdmin: true }), bucket);
+  assert.equal(getUploadBucket({ isAdmin: false }), bucket);
+  assert.deepEqual(getBucketsForKey('testing/drhair/images/admin/product/example.png'), [bucket]);
+  assert.equal(environmentScopedMediaKey('drhair/images/user-42/profile/photo.png'), 'testing/drhair/images/user-42/profile/photo.png');
+  assert.equal(environmentScopedMediaKey('production/drhair/images/user-42/profile/photo.png'), 'production/drhair/images/user-42/profile/photo.png');
+});
 
 test('new split bindings route admin and patient uploads to separate buckets', (t) => {
   const admin = { put() {} };

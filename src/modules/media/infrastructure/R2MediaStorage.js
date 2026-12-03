@@ -2,7 +2,8 @@ import { randomUUID, createHmac, createHash, timingSafeEqual } from 'node:crypto
 import { Readable } from 'node:stream';
 import { BadRequestError, NotFoundError, PayloadTooLargeError } from '../../../shared/errors/index.js';
 import { config } from '../../../config/env.js';
-import { getBucketsForKey, getImageOptimizationBinding, getUploadBucket } from '../../../shared/storage/runtime.js';
+import { environmentScopedMediaKey, getAdminMediaBucket, getBucketsForKey, getImageOptimizationBinding, getMediaBucket, getUploadBucket } from '../../../shared/storage/runtime.js';
+import { MediaAssetRepository } from './MediaAssetRepository.js';
 
 const mediaPurposes = new Set(['general', 'profile', 'assessment', 'progress', 'content', 'product']);
 const extFor = (mime) => ({ 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/heic': 'heic', 'image/heif': 'heif', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-m4v': 'm4v', 'application/pdf': 'pdf' })[mime] || 'bin';
@@ -207,9 +208,28 @@ export function verifyPrivateMediaSignature(key, expiresAt, attachment, signatur
 }
 
 export class R2MediaStorage {
+  constructor({ mediaAssetRepository = new MediaAssetRepository() } = {}) {
+    this.mediaAssetRepository = mediaAssetRepository;
+  }
+
   async deleteOwnedOrphan({ publicId, resourceType, ownerId, isAdmin }) {
     const key = objectKey(publicId);
-    if (resourceType !== 'image' || !key || key.length > 400 || key.includes('..')) throw new BadRequestError('Provide a valid R2 image key. Video uploads are not supported.');
+    if (resourceType !== 'image' || !key || key.length > 400 || key.includes('..')) throw new BadRequestError('Provide a valid media asset ID. Video uploads are not supported.');
+    const indexedAsset = await this.mediaAssetRepository.findById(key);
+    if (indexedAsset) {
+      if (indexedAsset.bucketKind === 'admin' && !isAdmin) throw new BadRequestError('Only Admin can delete this media.');
+      if (indexedAsset.bucketKind === 'user' && !isAdmin && indexedAsset.ownerUserId !== String(ownerId)) {
+        throw new BadRequestError('Only your unattached media can be deleted here.');
+      }
+      if (indexedAsset.bucketKind === 'user' && isAdmin) throw new BadRequestError('Patient media must be deleted through an authorized clinical record action.');
+      const bucket = indexedAsset.bucketKind === 'admin' ? getAdminMediaBucket() : getMediaBucket();
+      if (!bucket) throw new Error(indexedAsset.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+      await bucket.delete(indexedAsset.sourceKey);
+      if (indexedAsset.derivativeKey) await bucket.delete(indexedAsset.derivativeKey);
+      await this.mediaAssetRepository.markDeleted(indexedAsset.assetId);
+      return;
+    }
+    const mediaPath = key.replace(/^(production|testing)\//, '');
     const allowedPrefixes = isAdmin
       ? ['drhair/images/admin/general/', 'drhair/images/admin/content/', 'drhair/images/admin/product/']
       : [
@@ -217,7 +237,7 @@ export class R2MediaStorage {
         `drhair/images/user-${Number(ownerId)}/profile/`,
         `drhair/images/profiles/user-${Number(ownerId)}.`,
       ];
-    if (!allowedPrefixes.some((prefix) => key.startsWith(prefix))) throw new BadRequestError('Only your unattached media can be deleted here.');
+    if (!allowedPrefixes.some((prefix) => mediaPath.startsWith(prefix))) throw new BadRequestError('Only your unattached media can be deleted here.');
     const buckets = getBucketsForKey(key);
     if (buckets.length === 0) throw new Error(isAdmin ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
     let bucket = null;
@@ -241,10 +261,18 @@ export class R2MediaStorage {
     if (!mediaPurposes.has(purpose)) return callback(new BadRequestError('X-Media-Purpose must be general, profile, assessment, progress, content, or product.'));
     if ((purpose === 'profile' || purpose === 'progress' || purpose === 'assessment') && resourceType !== 'image') return callback(new BadRequestError(`${purpose} media must be an image.`));
     const isAdmin = ['admin', 'super_admin'].includes(req.user?.role);
-    const bucket = getUploadBucket({ isAdmin });
-    if (!bucket) return callback(new Error(isAdmin ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.'));
-    const owner = isAdmin ? 'admin' : `user-${Number(req.user?.id)}`;
-    let keyBase = `drhair/images/${owner}/${purpose}/${randomUUID()}.${extFor(file.mimetype)}`;
+    const patientPurpose = ['profile', 'assessment', 'progress'].includes(purpose);
+    const subjectId = req.params?.userId == null ? null : String(req.params.userId);
+    if (isAdmin && patientPurpose && !subjectId) return callback(new BadRequestError('A target patient is required for clinical media upload.'));
+    const mediaOwnerId = isAdmin && patientPurpose ? subjectId : req.user?.id == null ? null : String(req.user.id);
+    const mediaIsAdmin = isAdmin && !patientPurpose;
+    const bucket = getUploadBucket({ isAdmin: mediaIsAdmin });
+    if (!bucket) return callback(new Error('R2_MEDIA_BUCKET is not configured.'));
+    if (!mediaIsAdmin && !mediaOwnerId) return callback(new BadRequestError('A patient ID is required for this media upload.'));
+    const owner = mediaIsAdmin ? 'admin' : `user-${Number(mediaOwnerId)}`;
+    const assetId = randomUUID();
+    const sourceKey = environmentScopedMediaKey(`drhair/images/${owner}/${purpose}/${assetId}.${extFor(file.mimetype)}`);
+    let keyBase = sourceKey;
     let contentType = normalizedImageMime(file.mimetype);
     const visibility = ['assessment', 'progress'].includes(purpose) ? 'private' : 'public';
     const maxBytes = config.upload.maxFileSize;
@@ -262,9 +290,9 @@ export class R2MediaStorage {
     let multipartUpload = null;
     let partNumber = 1;
     let completed = false;
-    let storedBytes = 0;
+    let storedBytes = bytes;
     let storedCompressed = false;
-    let processingStatus = 'original_preserved';
+    let processingStatus = 'source_preserved';
     const finish = (error, info) => {
       if (completed) return;
       completed = true;
@@ -307,11 +335,12 @@ export class R2MediaStorage {
                     cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
                   },
                   customMetadata: {
+                    assetId,
                     purpose,
-                    ownerId: String(req.user?.id || ''),
+                    ownerId: String(mediaOwnerId || ''),
                     resourceType,
                     visibility,
-                    processingStatus: 'original_preserved',
+                    processingStatus: 'uploading_source',
                   },
                 });
               }
@@ -352,56 +381,121 @@ export class R2MediaStorage {
 
         const finalPart = Buffer.concat(chunks, currentPartBytes);
         const checksum = hash.digest('hex');
-        let stored = canOptimize
-          ? await optimizeImageForStorage(Buffer.concat(optimizationChunks, bytes), contentType, imageBinding, { preserveSource: ['assessment', 'progress'].includes(purpose) })
-          : { buffer: finalPart, contentType, compressed: false, originalBytes: bytes, processingStatus: 'original_preserved' };
-        if (stored.compressed && multipartUpload) {
-          await multipartUpload.abort();
-          multipartUpload = null;
-          uploadedParts.length = 0;
-          chunks.length = 0;
-        }
-        if (stored.compressed) {
-          keyBase = keyBase.replace(/\.[^.]+$/, '.webp');
-          contentType = stored.contentType;
-        }
-        storedBytes = stored.buffer.length;
+        const stored = canOptimize
+          ? await optimizeImageForStorage(Buffer.concat(optimizationChunks, bytes), contentType, imageBinding)
+          : { buffer: null, contentType, compressed: false, originalBytes: bytes, processingStatus: 'original_preserved' };
+        const derivativeKey = stored.compressed ? keyBase.replace(/(\.[^.]+)$/, '.lossless.webp') : null;
+        storedBytes = stored.compressed ? stored.buffer.length : bytes;
         storedCompressed = stored.compressed;
-        processingStatus = stored.processingStatus;
+        processingStatus = stored.compressed ? 'lossless_derivative_ready' : 'source_preserved';
 
         if (multipartUpload) {
           if (finalPart.length > 0) uploadedParts.push(await multipartUpload.uploadPart(partNumber, finalPart));
           await multipartUpload.complete(uploadedParts);
         } else {
-          await bucket.put(keyBase, stored.buffer, {
+          await bucket.put(sourceKey, finalPart, {
             httpMetadata: {
-              contentType: stored.contentType,
+              contentType,
               cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
             },
             customMetadata: {
+              assetId,
               purpose,
-              ownerId: String(req.user?.id || ''),
+              ownerId: String(mediaOwnerId || ''),
               resourceType,
               visibility,
-              originalBytes: String(stored.originalBytes),
+              originalBytes: String(bytes),
               sha256: checksum,
-              processingStatus: stored.processingStatus,
+              processingStatus,
               compressed: String(stored.compressed),
+              ...(derivativeKey ? { derivativeKey } : {}),
             },
           });
         }
+        if (derivativeKey) {
+          try {
+            await bucket.put(derivativeKey, stored.buffer, {
+              httpMetadata: {
+                contentType: stored.contentType,
+                cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
+              },
+              customMetadata: {
+                assetId,
+                purpose,
+                ownerId: String(mediaOwnerId || ''),
+                resourceType,
+                visibility,
+                variant: 'lossless-webp',
+                sourceKey,
+                sourceSha256: checksum,
+                originalBytes: String(bytes),
+                compressedBytes: String(stored.buffer.length),
+                processingStatus: 'lossless_derivative_ready',
+              },
+            });
+          } catch {
+            storedCompressed = false;
+            storedBytes = bytes;
+            processingStatus = 'source_preserved_derivative_failed';
+          }
+        }
+        const derivativeSha256 = storedCompressed
+          ? createHash('sha256').update(stored.buffer).digest('hex')
+          : null;
+        const actorId = req.user?.id == null ? null : String(req.user.id);
+        const ownerUserId = mediaIsAdmin ? null : mediaOwnerId;
+        const subjectUserId = subjectId || ownerUserId;
+        const bucketKind = mediaIsAdmin ? 'admin' : 'user';
+        const uploadRequestKey = String(req.headers['idempotency-key'] || '').trim().slice(0, 180);
+        const requestFileIndex = Number(req._drHairMediaFileIndex || 0);
+        req._drHairMediaFileIndex = requestFileIndex + 1;
+        const idempotencyKey = uploadRequestKey
+          ? `${uploadRequestKey}:${String(file.fieldname || 'file').slice(0, 40)}:${requestFileIndex}`
+          : null;
+        try {
+          await this.mediaAssetRepository.create({
+            assetId,
+            ownerUserId,
+            subjectUserId,
+            uploadedByUserId: actorId,
+            uploadedByRole: isAdmin ? req.user?.role : 'patient',
+            bucketKind,
+            sourceKey,
+            derivativeKey: storedCompressed ? derivativeKey : null,
+            purpose,
+            visibility,
+            sourceMime: contentType,
+            sourceBytes: bytes,
+            sourceSha256: checksum,
+            derivativeMime: storedCompressed ? stored.contentType : null,
+            derivativeBytes: storedCompressed ? stored.buffer.length : null,
+            derivativeSha256,
+            processingStatus,
+            idempotencyKey,
+          });
+        } catch (error) {
+          await bucket.delete(sourceKey).catch(() => null);
+          if (derivativeKey) await bucket.delete(derivativeKey).catch(() => null);
+          throw error;
+        }
         finish(null, {
-          key: keyBase,
-          publicId: keyBase,
-          secureUrl: this.createPublicUrl(keyBase),
-          storageUrl: keyBase,
+          assetId,
+          key: sourceKey,
+          sourceKey,
+          derivativeKey: storedCompressed ? derivativeKey : null,
+          publicId: assetId,
+          secureUrl: this.createAssetUrl(assetId, { visibility, format: storedCompressed ? 'webp' : extFor(contentType) }),
+          deliveryUrl: this.createAssetUrl(assetId, { visibility, format: storedCompressed ? 'webp' : extFor(contentType) }),
+          storageUrl: assetId,
           purpose,
           deliveryType: visibility,
           resourceType,
           format: extFor(contentType),
+          deliveryFormat: storedCompressed ? 'webp' : extFor(contentType),
           mimetype: contentType,
           originalName: String(file.originalname || 'upload').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
-          bytes: multipartUpload ? bytes : storedBytes,
+          bytes,
+          storedBytes,
           originalBytes: bytes,
           compressed: storedCompressed,
           sha256: checksum,
@@ -417,25 +511,92 @@ export class R2MediaStorage {
   }
 
   _removeFile(req, file, callback) {
-    if (!file.key) return callback(null);
-    const buckets = getBucketsForKey(file.key);
+    if (file.assetId) {
+      const isAdmin = ['admin', 'super_admin'].includes(req.user?.role);
+      this.deleteAsset(file.assetId, {
+        ownerUserId: isAdmin && ['profile', 'assessment', 'progress'].includes(file.purpose)
+          ? req.params?.userId
+          : req.user?.id,
+        isAdmin,
+      }).then(() => callback(null), callback);
+      return;
+    }
+    if (!file.key && !file.sourceKey) return callback(null);
+    const keys = [...new Set([file.sourceKey, file.key, file.derivativeKey].filter(Boolean))];
+    const buckets = getBucketsForKey(keys[0]);
     if (!buckets.length) return callback(null);
     const cleanup = async () => {
-      for (const bucket of buckets) {
-        if (typeof bucket.head === 'function' && !(await bucket.head(file.key))) continue;
-        await bucket.delete(file.key);
-        return;
+      for (const key of keys) {
+        for (const bucket of buckets) {
+          if (typeof bucket.head === 'function' && !(await bucket.head(key))) continue;
+          await bucket.delete(key);
+          break;
+        }
       }
     };
     cleanup().then(() => callback(null), callback);
   }
 
+  async deleteAsset(assetId, { ownerUserId = null, isAdmin = false } = {}) {
+    const asset = await this.mediaAssetRepository.findById(assetId);
+    if (!asset) return false;
+    if (asset.bucketKind === 'admin' && !isAdmin) throw new BadRequestError('Only Admin can delete this media.');
+    if (asset.bucketKind === 'user' && (!ownerUserId || asset.ownerUserId !== String(ownerUserId))) {
+      throw new BadRequestError('Only the media owner can delete this asset.');
+    }
+    const bucket = asset.bucketKind === 'admin' ? getAdminMediaBucket() : getMediaBucket();
+    if (!bucket) throw new Error(asset.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+    await bucket.delete(asset.sourceKey);
+    if (asset.derivativeKey) await bucket.delete(asset.derivativeKey);
+    await this.mediaAssetRepository.markDeleted(asset.assetId);
+    return true;
+  }
+
   createPublicUrl(key) { return `${config.baseUrl.replace(/\/$/, '')}/api/v1/media/assets/${objectKey(key).split('/').map(encodeURIComponent).join('/')}`; }
+
+  createAssetUrl(assetId, { visibility = 'public', attachment = false, expiresInSeconds = 300 } = {}) {
+    const id = String(assetId || '').trim();
+    if (!/^[a-f\d-]{36}$/i.test(id)) throw new BadRequestError('Provide a valid media asset ID.');
+    const path = `${config.baseUrl.replace(/\/$/, '')}/api/v1/media/assets/${encodeURIComponent(id)}`;
+    if (visibility !== 'private') return path;
+    const expiresAt = Math.floor(Date.now() / 1000) + Math.max(1, Math.min(3600, Number(expiresInSeconds) || 300));
+    const query = new URLSearchParams({ exp: String(expiresAt), sig: sign(id, expiresAt, attachment) });
+    if (attachment) query.set('attachment', '1');
+    return `${path}?${query}`;
+  }
 
   async serveAsset(req, res, next) {
     try {
       const key = objectKey(req.params.objectKey);
       if (!key || key.includes('..') || key.length > 400) throw new BadRequestError('Invalid media key.');
+      const asset = await this.mediaAssetRepository.findById(key);
+      if (asset) {
+        const attachment = req.query.attachment === '1';
+        if (asset.visibility === 'private' && !verifyPrivateMediaSignature(key, req.query.exp, attachment, req.query.sig)) {
+          throw new NotFoundError('Media was not found.');
+        }
+        const bucket = asset.bucketKind === 'admin' ? getAdminMediaBucket() : getMediaBucket();
+        if (!bucket) throw new Error(asset.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+        let object = asset.derivativeKey ? await bucket.get(asset.derivativeKey) : null;
+        let servedKey = asset.derivativeKey;
+        if (!object) {
+          object = await bucket.get(asset.sourceKey);
+          servedKey = asset.sourceKey;
+        }
+        if (!object) throw new NotFoundError('Media was not found.');
+        const etag = object.httpEtag || `"${object.etag || object.size}"`;
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', asset.visibility === 'public' ? 'public, max-age=86400' : 'private, no-store');
+        const clientEtag = req.headers['if-none-match'];
+        if (clientEtag && clientEtag.split(',').some((token) => token.trim() === '*' || token.trim() === etag)) return res.status(304).end();
+        res.setHeader('Content-Type', object.httpMetadata?.contentType || mimeFor(servedKey.split('.').pop()));
+        const compressed = object.customMetadata?.compression === 'gzip';
+        if (!compressed) res.setHeader('Content-Length', String(object.size));
+        if (attachment) res.setHeader('Content-Disposition', `attachment; filename="${servedKey.split('/').pop().replace(/\.gz$/i, '').replace(/["\\\r\n]/g, '')}"`);
+        const body = compressed ? object.body.pipeThrough(new DecompressionStream('gzip')) : object.body;
+        Readable.fromWeb(body).pipe(res);
+        return;
+      }
       let object = null;
       for (const bucket of getBucketsForKey(key)) {
         object = await bucket.get(key);

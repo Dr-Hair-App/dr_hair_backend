@@ -15,9 +15,10 @@ const saved = {
 };
 
 const uploaded = {
+  assetId: 'c27b38a4-0d55-44dc-8c82-0b5a5197b062',
   key: 'drhair/images/admin/product/new.webp',
-  publicId: 'drhair/images/admin/product/new.webp',
-  secureUrl: 'https://api.example.test/api/v1/media/assets/drhair/images/admin/product/new.webp',
+  publicId: 'c27b38a4-0d55-44dc-8c82-0b5a5197b062',
+  secureUrl: 'https://api.example.test/api/v1/media/assets/c27b38a4-0d55-44dc-8c82-0b5a5197b062',
   originalName: 'new.webp',
   mimetype: 'image/webp',
   format: 'webp',
@@ -33,7 +34,9 @@ test('multipart product media preserves order, saved assets, alt text, and prima
   }, [uploaded], saved, { replaceMedia: true });
 
   assert.deepEqual(payload.images, [uploaded.secureUrl, saved.media[0].url]);
-  assert.equal(payload.media[0].public_id, uploaded.key);
+  assert.equal(payload.media[0].public_id, uploaded.assetId);
+  assert.equal(payload.media[0].asset_id, uploaded.assetId);
+  assert.notEqual(payload.media[0].storage_url, uploaded.key, 'D1 must not store the raw R2 object key in product records');
   assert.equal(payload.media[0].altText, 'New first image');
   assert.equal(payload.media[0].isPrimary, true);
   assert.equal(payload.media[1].public_id, saved.media[0].public_id);
@@ -65,7 +68,7 @@ test('pending file indexes must be one-to-one and at most one image can be prima
     () => resolveProductMediaInput({ media: [
       { pending_upload: true, upload_index: 0, isPrimary: true },
       { pending_upload: true, upload_index: 1, isPrimary: true },
-    ] }, [uploaded, { ...uploaded, key: 'drhair/images/admin/product/second.png', publicId: 'drhair/images/admin/product/second.png' }], null, { replaceMedia: true }),
+    ] }, [uploaded, { ...uploaded, assetId: 'd58e456e-a8a6-43c5-90fb-c4feec98f6b0', key: 'drhair/images/admin/product/second.png', publicId: 'd58e456e-a8a6-43c5-90fb-c4feec98f6b0' }], null, { replaceMedia: true }),
     /Only one product image/,
   );
 });
@@ -86,5 +89,5 @@ test('failed product writes can clean only new product-owned image objects', asy
     { key: 'drhair/images/admin/general/keep.png' },
     uploaded,
   ], { async deleteImage(key) { deleted.push(key); } });
-  assert.deepEqual(deleted, [uploaded.key]);
+  assert.deepEqual(deleted, [uploaded.assetId]);
 });

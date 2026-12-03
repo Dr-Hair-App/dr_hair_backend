@@ -5,6 +5,7 @@
 
 export const store = {
   adminAccounts: [],
+  mediaAssets: [],
   sessions: [],
   auditEvents: [],
   categories: [

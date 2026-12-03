@@ -74,16 +74,8 @@
   ],
   "r2_buckets": [
     {
-      "binding": "ADMIN_MEDIA_BUCKET",
-      "bucket_name": "dr-hair-production-media"
-    },
-    {
-      "binding": "USER_MEDIA_BUCKET",
-      "bucket_name": "dr-hair-production-user-media"
-    },
-    {
-      "binding": "MEDIA_BUCKET",
-      "bucket_name": "dr-hair-production-media"
+      "binding": "R2_MEDIA_BUCKET",
+      "bucket_name": "dr-hair-media"
     }
   ],
   "kv_namespaces": [
@@ -129,13 +121,8 @@
       ],
       "r2_buckets": [
         {
-          "binding": "ADMIN_MEDIA_BUCKET",
-          "bucket_name": "dr-hair-testing-admin-media",
-          "remote": true
-        },
-        {
-          "binding": "USER_MEDIA_BUCKET",
-          "bucket_name": "dr-hair-testing-user-media",
+          "binding": "R2_MEDIA_BUCKET",
+          "bucket_name": "dr-hair-media",
           "remote": true
         }
       ],

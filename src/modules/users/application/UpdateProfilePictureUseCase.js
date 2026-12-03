@@ -6,9 +6,8 @@ const ownedProfilePublicId = (url, userId) => {
     const parsed = new URL(url);
     const marker = '/api/v1/media/assets/';
     if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.pathname.includes(marker)) return null;
-    const key = parsed.pathname.slice(parsed.pathname.indexOf(marker) + marker.length).split('/').map(decodeURIComponent).join('/');
-    return key.startsWith(`drhair/images/profiles/user-${userId}.`)
-      || key.startsWith(`drhair/images/user-${userId}/profile/`) ? key : null;
+    const assetId = decodeURIComponent(parsed.pathname.slice(parsed.pathname.indexOf(marker) + marker.length).split('/')[0]);
+    return /^[a-f\d-]{36}$/i.test(assetId) ? assetId : null;
   } catch {
     return null;
   }
@@ -33,7 +32,7 @@ export class UpdateProfilePictureUseCase {
     if (action === 'remove') {
       const publicId = ownedProfilePublicId(user.profile_url, userId);
       const updatedUser = await this.userRepository.updateAvatar(userId, null);
-      if (publicId) await this.imageStorage.deleteImage(publicId);
+      if (publicId) await this.imageStorage.deleteImage(publicId, { ownerUserId: userId });
       return {
         profileUrl: null,
         user: updatedUser,
@@ -52,7 +51,7 @@ export class UpdateProfilePictureUseCase {
     // Relative path stored in database (e.g. 'uploads/profiles/filename.jpg')
     const stored = await this.imageStorage.uploadImage(
       file.buffer,
-      'profiles',
+      `user-${Number(userId)}/profile`,
       'user-' + userId,
       { contentType: file.mimetype || 'image/jpeg' },
     );
@@ -60,7 +59,7 @@ export class UpdateProfilePictureUseCase {
     try {
       updatedUser = await this.userRepository.updateAvatar(userId, stored.secureUrl);
     } catch (error) {
-      await this.imageStorage.deleteImage(stored.publicId).catch(() => null);
+      await this.imageStorage.deleteImage(stored.publicId, { ownerUserId: userId }).catch(() => null);
       throw error;
     }
 

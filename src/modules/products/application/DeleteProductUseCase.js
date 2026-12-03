@@ -21,7 +21,7 @@ export class DeleteProductUseCase {
       await Promise.all(getProductR2MediaKeys(existing).map(async (key) => {
         if (await this.mediaReferenceRepository.isReferenced(key)) return;
         try {
-          await this.imageStorage.deleteImage(key);
+          await this.imageStorage.deleteImage(key, { isAdmin: true });
         } catch (error) {
           console.warn('[media-cleanup] Deleted product image could not be removed from R2.', {
             errorType: error instanceof Error ? error.constructor?.name || 'Error' : 'UnknownError',

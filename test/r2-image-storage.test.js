@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { setStorageBindings, clearStorageBindings } from '../src/shared/storage/runtime.js';
 import { hasSafeImageDimensions, optimizeImageForInference, optimizeImageForStorage, R2MediaStorage, verifyPrivateMediaSignature } from '../src/modules/media/infrastructure/R2MediaStorage.js';
 import { R2ImageStorage as ImageStorage } from '../src/modules/media/infrastructure/R2ImageStorage.js';
+import { MediaAssetRepository } from '../src/modules/media/infrastructure/MediaAssetRepository.js';
 
 const pngHeader = (width = 1, height = 1) => {
   const bytes = Buffer.alloc(24);
@@ -43,12 +44,13 @@ test('R2 stores clinical images privately and returns a bounded signed API URL',
   try {
     const storage = new ImageStorage();
     const uploaded = await storage.uploadImage(Buffer.concat([pngHeader(), Buffer.from('test-image')]), 'user-42/assessment', undefined, { deliveryType: 'authenticated', contentType: 'image/png' });
-    assert.match(uploaded.publicId, /^drhair\/images\/user-42\/assessment\/[a-f0-9-]+\.png$/);
-    assert.equal(objects.get(uploaded.publicId).options.customMetadata.visibility, 'private');
-    assert.equal(objects.get(uploaded.publicId).options.customMetadata.purpose, 'assessment');
+    assert.match(uploaded.publicId, /^[a-f0-9-]{36}$/);
+    assert.notEqual(uploaded.publicId, uploaded.key);
+    assert.equal(objects.get(uploaded.key).options.customMetadata.visibility, 'private');
+    assert.equal(objects.get(uploaded.key).options.customMetadata.purpose, 'assessment');
     assert.match(uploaded.secureUrl, /\/api\/v1\/media\/assets\/.*\?exp=/);
 
-    const image = await storage.getAuthenticatedImage(uploaded.publicId);
+    const image = await storage.getAuthenticatedImage(uploaded.publicId, { ownerUserId: '42' });
     assert.equal(image.public_id, uploaded.publicId);
     assert.equal(image.type, 'authenticated');
     assert.equal(image.format, 'png');
@@ -91,6 +93,39 @@ test('profile image references and orphan deletion verify owner metadata', async
   }
 });
 
+test('indexed profile assets enforce owner scope and delete their source and derivative together', async () => {
+  const assetId = 'd58e456e-a8a6-43c5-90fb-c4feec98f6b0';
+  const sourceKey = 'drhair/images/user-42/profile/source.png';
+  const derivativeKey = 'drhair/images/user-42/profile/source.lossless.webp';
+  const objects = new Map([[sourceKey, true], [derivativeKey, true]]);
+  const bucket = {
+    async put() {},
+    async head(key) { return objects.has(key) ? { customMetadata: { ownerId: '42', purpose: 'profile', visibility: 'public' } } : null; },
+    async delete(key) { objects.delete(key); },
+  };
+  const repository = new MediaAssetRepository();
+  await repository.create({
+    assetId, ownerUserId: '42', subjectUserId: '42', uploadedByUserId: '42', uploadedByRole: 'patient',
+    bucketKind: 'user', sourceKey, derivativeKey, purpose: 'profile', visibility: 'public',
+    sourceMime: 'image/png', sourceBytes: 100, sourceSha256: 'a'.repeat(64),
+    derivativeMime: 'image/webp', derivativeBytes: 50, derivativeSha256: 'b'.repeat(64),
+    processingStatus: 'lossless_derivative_ready',
+  });
+  setStorageBindings({ ADMIN_MEDIA_BUCKET: bucket, USER_MEDIA_BUCKET: bucket });
+  try {
+    const images = new ImageStorage();
+    assert.equal(await images.hasOwnedProfileImage(assetId, '42'), true);
+    assert.equal(await images.hasOwnedProfileImage(assetId, '41'), false);
+    await assert.rejects(images.deleteImage(assetId, { ownerUserId: '41' }), /media owner/);
+    assert.equal(objects.size, 2);
+    await images.deleteImage(assetId, { ownerUserId: '42' });
+    assert.equal(objects.size, 0);
+    assert.equal(await repository.findById(assetId), null);
+  } finally {
+    clearStorageBindings();
+  }
+});
+
 test('R2 media upload validates image bytes and stores the original without gzip', async () => {
   let stored;
   setStorageBindings({ MEDIA_BUCKET: {
@@ -127,14 +162,14 @@ test('R2 media upload validates image bytes and stores the original without gzip
   }
 });
 
-test('R2 media upload stores the smaller lossless WebP returned by the shared backend optimizer', async () => {
-  let stored;
+test('R2 media upload keeps its source and stores a smaller lossless WebP variant', async () => {
+  const stored = new Map();
   const webp = Buffer.alloc(16);
   webp.write('RIFF', 0);
   webp.write('WEBP', 8);
   setStorageBindings({
     MEDIA_BUCKET: {
-      async put(key, value, options) { stored = { key, value: Buffer.from(value), options }; },
+      async put(key, value, options) { stored.set(key, { key, value: Buffer.from(value), options }); },
     },
     IMAGES: {
       input(bytes) {
@@ -158,26 +193,85 @@ test('R2 media upload stores the smaller lossless WebP returned by the shared ba
     });
 
     assert.equal(result.compressed, true);
-    assert.equal(result.processingStatus, 'lossless_webp');
+    assert.equal(result.processingStatus, 'lossless_derivative_ready');
     assert.equal(result.originalBytes, original.length);
-    assert.equal(result.bytes, webp.length);
-    assert.equal(result.mimetype, 'image/webp');
-    assert.match(stored.key, /\.webp$/);
-    assert.deepEqual(stored.value, webp);
-    assert.equal(stored.options.customMetadata.originalBytes, String(original.length));
+    assert.equal(result.bytes, original.length);
+    assert.equal(result.storedBytes, webp.length);
+    assert.equal(result.mimetype, 'image/png');
+    assert.equal(result.deliveryFormat, 'webp');
+    assert.match(result.sourceKey, /\.png$/);
+    assert.match(result.derivativeKey, /\.lossless\.webp$/);
+    assert.deepEqual(stored.get(result.sourceKey).value, original);
+    assert.deepEqual(stored.get(result.derivativeKey).value, webp);
+    assert.equal(stored.get(result.sourceKey).options.customMetadata.originalBytes, String(original.length));
+    assert.equal(stored.get(result.derivativeKey).options.customMetadata.sourceSha256, result.sha256);
   } finally {
     clearStorageBindings();
   }
 });
 
-test('R2 media upload transcodes validated HEIC content images to WebP when smaller', async () => {
-  let stored;
+test('R2 media upload keeps exact source bytes and stores a smaller backend derivative separately', async () => {
+  const objects = new Map();
+  const bucket = {
+    async put(key, value, options) {
+      const bytes = Buffer.from(value);
+      objects.set(key, { bytes, options });
+    },
+  };
+  const webp = Buffer.alloc(16);
+  webp.write('RIFF', 0);
+  webp.write('WEBP', 8);
+  setStorageBindings({
+    ADMIN_MEDIA_BUCKET: bucket,
+    USER_MEDIA_BUCKET: bucket,
+    IMAGES: {
+      input(bytes) {
+        assert.ok(Buffer.isBuffer(bytes));
+        return { output: async (options) => {
+          assert.deepEqual(options, { format: 'image/webp', quality: 100 });
+          return { response: async () => new Response(webp) };
+        } };
+      },
+    },
+  });
+
+  try {
+    const original = Buffer.concat([pngHeader(), Buffer.from('original-clinical-image-'.repeat(30))]);
+    const result = await new Promise((resolve, reject) => {
+      new R2MediaStorage()._handleFile({
+        headers: { 'x-media-purpose': 'content' },
+        user: { id: 7, role: 'admin' },
+      }, { mimetype: 'image/png', stream: Readable.from([original]) },
+      (error, file) => error ? reject(error) : resolve(file));
+    });
+
+    assert.equal(result.bytes, original.length, 'bytes reports the immutable source size');
+    assert.equal(result.originalBytes, original.length);
+    assert.equal(result.compressed, true);
+    assert.ok(result.assetId, 'uploads receive an opaque asset ID');
+    assert.deepEqual(objects.get(result.sourceKey).bytes, original);
+    assert.deepEqual(objects.get(result.derivativeKey).bytes, webp);
+    assert.notEqual(result.sourceKey, result.derivativeKey);
+    assert.equal(result.sha256, (await import('node:crypto')).createHash('sha256').update(original).digest('hex'));
+    const asset = await new MediaAssetRepository().findByObjectKey(result.sourceKey);
+    assert.equal(asset?.assetId, result.assetId, 'source and derivative metadata are indexed in D1');
+    assert.equal(asset?.ownerUserId, null, 'admin catalog media is not assigned to a patient');
+    assert.equal(asset?.bucketKind, 'admin');
+    assert.equal(asset?.sourceSha256, result.sha256);
+    assert.equal(asset?.derivativeKey, result.derivativeKey);
+  } finally {
+    clearStorageBindings();
+  }
+});
+
+test('R2 media upload preserves validated HEIC source and stores smaller WebP variant', async () => {
+  const stored = new Map();
   const webp = Buffer.alloc(16);
   webp.write('RIFF', 0);
   webp.write('WEBP', 8);
   setStorageBindings({
     MEDIA_BUCKET: {
-      async put(key, value, options) { stored = { key, value: Buffer.from(value), options }; },
+      async put(key, value, options) { stored.set(key, { key, value: Buffer.from(value), options }); },
     },
     IMAGES: {
       input(bytes) {
@@ -198,11 +292,12 @@ test('R2 media upload transcodes validated HEIC content images to WebP when smal
     });
 
     assert.equal(result.compressed, true);
-    assert.equal(result.mimetype, 'image/webp');
-    assert.equal(result.format, 'webp');
+    assert.equal(result.mimetype, 'image/heic');
+    assert.equal(result.format, 'heic');
+    assert.equal(result.deliveryFormat, 'webp');
     assert.equal(result.originalBytes, original.length);
-    assert.match(stored.key, /\.webp$/);
-    assert.deepEqual(stored.value, webp);
+    assert.deepEqual(stored.get(result.sourceKey).value, original);
+    assert.deepEqual(stored.get(result.derivativeKey).value, webp);
   } finally {
     clearStorageBindings();
   }

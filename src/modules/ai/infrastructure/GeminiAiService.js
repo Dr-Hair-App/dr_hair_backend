@@ -208,7 +208,7 @@ export class GeminiAiService {
             const image = await this.imageStorage.downloadAuthenticatedImage(
               candidate.fileName,
               candidate.format,
-              { maxBytes: maxAssessmentSourceImageBytes },
+              { maxBytes: maxAssessmentSourceImageBytes, ownerUserId: patientData.user_id || patientData.userId || patientData.patient_id },
             );
             if (!image?.data || !image?.mimeType) continue;
             const source = Buffer.from(image.data, 'base64');
