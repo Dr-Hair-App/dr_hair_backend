@@ -223,7 +223,7 @@ export class R2MediaStorage {
       }
       if (indexedAsset.bucketKind === 'user' && isAdmin) throw new BadRequestError('Patient media must be deleted through an authorized clinical record action.');
       const bucket = indexedAsset.bucketKind === 'admin' ? getAdminMediaBucket() : getMediaBucket();
-      if (!bucket) throw new Error(indexedAsset.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+      if (!bucket) throw new Error(indexedAsset.bucketKind === 'admin' ? 'R2_MEDIA_BUCKET is not configured.' : 'R2_MEDIA_BUCKET is not configured.');
       await bucket.delete(indexedAsset.sourceKey);
       if (indexedAsset.derivativeKey) await bucket.delete(indexedAsset.derivativeKey);
       await this.mediaAssetRepository.markDeleted(indexedAsset.assetId);
@@ -239,7 +239,7 @@ export class R2MediaStorage {
       ];
     if (!allowedPrefixes.some((prefix) => mediaPath.startsWith(prefix))) throw new BadRequestError('Only your unattached media can be deleted here.');
     const buckets = getBucketsForKey(key);
-    if (buckets.length === 0) throw new Error(isAdmin ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+    if (buckets.length === 0) throw new Error(isAdmin ? 'R2_MEDIA_BUCKET is not configured.' : 'R2_MEDIA_BUCKET is not configured.');
     let bucket = null;
     let asset = null;
     for (const candidate of buckets) {
@@ -545,7 +545,7 @@ export class R2MediaStorage {
       throw new BadRequestError('Only the media owner can delete this asset.');
     }
     const bucket = asset.bucketKind === 'admin' ? getAdminMediaBucket() : getMediaBucket();
-    if (!bucket) throw new Error(asset.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+    if (!bucket) throw new Error(asset.bucketKind === 'admin' ? 'R2_MEDIA_BUCKET is not configured.' : 'R2_MEDIA_BUCKET is not configured.');
     await bucket.delete(asset.sourceKey);
     if (asset.derivativeKey) await bucket.delete(asset.derivativeKey);
     await this.mediaAssetRepository.markDeleted(asset.assetId);
@@ -576,7 +576,7 @@ export class R2MediaStorage {
           throw new NotFoundError('Media was not found.');
         }
         const bucket = asset.bucketKind === 'admin' ? getAdminMediaBucket() : getMediaBucket();
-        if (!bucket) throw new Error(asset.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+        if (!bucket) throw new Error(asset.bucketKind === 'admin' ? 'R2_MEDIA_BUCKET is not configured.' : 'R2_MEDIA_BUCKET is not configured.');
         let object = asset.derivativeKey ? await bucket.get(asset.derivativeKey) : null;
         let servedKey = asset.derivativeKey;
         if (!object) {

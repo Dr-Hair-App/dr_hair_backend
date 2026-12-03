@@ -23,7 +23,7 @@ test('media asset URLs serve the indexed derivative without exposing the R2 obje
   const derivative = Buffer.from('webp-bytes');
   const assets = new Map([[sourceKey, fakeObject(source, 'image/png', 'public')], [derivativeKey, fakeObject(derivative, 'image/webp', 'public')]]);
   const bucket = { async get(key) { return assets.get(key) || null; }, async put() {} };
-  setStorageBindings({ ADMIN_MEDIA_BUCKET: bucket, USER_MEDIA_BUCKET: bucket });
+  setStorageBindings({ R2_MEDIA_BUCKET: bucket });
   try {
     await new MediaAssetRepository().create({
       assetId: 'asset-123', ownerUserId: null, uploadedByUserId: '7', uploadedByRole: 'admin',

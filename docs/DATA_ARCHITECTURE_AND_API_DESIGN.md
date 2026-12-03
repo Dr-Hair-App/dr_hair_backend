@@ -2,7 +2,7 @@
 
 ## Runtime and storage
 
-The API is a Cloudflare Worker that runs the existing Express route/controller/use-case structure. Runtime bindings provide D1 (`DB`), Admin catalog/content R2 (`ADMIN_MEDIA_BUCKET`), patient media/report R2 (`USER_MEDIA_BUCKET`), and usage-policy KV (`PUBLIC_CONFIG_KV`). Production keeps `MEDIA_BUCKET` as a legacy read/delete fallback; testing omits it to keep buckets isolated.
+The API is a Cloudflare Worker that runs the existing Express route/controller/use-case structure. Runtime bindings provide D1 (`DB`), one private R2 bucket (`R2_MEDIA_BUCKET`), and usage-policy KV (`PUBLIC_CONFIG_KV`). Production and testing share `dr-hair-media` with disjoint `production/` and `testing/` key prefixes. Patient media keys include the verified patient ID; Admin-managed media uses the Admin namespace. D1 stores asset ownership and metadata. Legacy split buckets were purged and must not be reintroduced as runtime fallbacks.
 
 ```mermaid
 flowchart LR

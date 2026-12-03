@@ -78,14 +78,14 @@ export class R2ImageStorage {
       }
       if (indexed.bucketKind === 'admin' && !isAdmin) throw new Error('Admin permission is required to delete this media.');
       const bucket = indexed.bucketKind === 'admin' ? getBucketsForKey(indexed.sourceKey)[0] : getMediaBucket();
-      if (!bucket) throw new Error(indexed.bucketKind === 'admin' ? 'R2 ADMIN_MEDIA_BUCKET is not configured.' : 'R2 USER_MEDIA_BUCKET is not configured.');
+      if (!bucket) throw new Error(indexed.bucketKind === 'admin' ? 'R2_MEDIA_BUCKET is not configured.' : 'R2_MEDIA_BUCKET is not configured.');
       await bucket.delete(indexed.sourceKey);
       if (indexed.derivativeKey) await bucket.delete(indexed.derivativeKey);
       await this.mediaAssetRepository.markDeleted(indexed.assetId);
       return { result: 'ok' };
     }
     const buckets = getBucketsForKey(publicId);
-    if (!buckets.length) throw new Error('R2 USER_MEDIA_BUCKET is not configured.');
+    if (!buckets.length) throw new Error('R2_MEDIA_BUCKET is not configured.');
     for (const bucket of buckets) {
       if (typeof bucket.head === 'function' && !(await bucket.head(publicId))) continue;
       await bucket.delete(publicId);

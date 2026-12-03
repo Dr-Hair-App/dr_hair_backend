@@ -32,7 +32,7 @@ const uploadThroughStorage = ({ path, fieldname, width, height }) => new Promise
 
 test('assessment originals up to 100MP are accepted only on the multipart assessment route', async () => {
   const objects = new Map();
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put(key, value, options) { objects.set(key, { value, options }); },
   } });
   try {
@@ -50,7 +50,7 @@ test('assessment originals up to 100MP are accepted only on the multipart assess
 
 test('48MP images remain rejected on general media uploads and assessment originals stay bounded at 100MP', async () => {
   let stored = false;
-  setStorageBindings({ MEDIA_BUCKET: { async put() { stored = true; } } });
+  setStorageBindings({ R2_MEDIA_BUCKET: { async put() { stored = true; } } });
   try {
     await assert.rejects(
       uploadThroughStorage({ path: '/upload', fieldname: 'files', width: 8000, height: 6000 }),
@@ -122,7 +122,7 @@ test('assessment accepts a high-resolution original paired with a smaller optimi
 
 test('assessment accepts smartphone images even when dimensions are unverified in header', async () => {
   const objects = new Map();
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put(key, value, options) { objects.set(key, { value, options }); },
   } });
   try {

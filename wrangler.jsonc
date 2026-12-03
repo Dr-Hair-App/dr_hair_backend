@@ -101,7 +101,7 @@
         "SHIPROCKET_STAGING_MODE": "mock",
         "SHIPROCKET_STAGING_PICKUP_NAME": "Dr Hair Testing",
         "SHIPROCKET_STAGING_PICKUP_PIN": "110001",
-        "BASE_URL": "http://localhost:8787",
+        "BASE_URL": "https://dr-hair-backend-testing.drhair-app.workers.dev",
         "CORS_ORIGINS": "http://localhost:3001",
         "SUPER_ADMIN_ID": "dr.hair@admin",
         "SUPER_ADMIN_NAME": "Dr. Jai Bansal"

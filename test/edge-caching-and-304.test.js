@@ -229,7 +229,7 @@ describe('Edge Caching & Cloudflare Worker Optimization', () => {
       const testEtag = '"media-etag-abcdef123"';
 
       setStorageBindings({
-        MEDIA_BUCKET: {
+        R2_MEDIA_BUCKET: {
           async put() {},
           async get(key) {
             if (key !== testKey) return null;
@@ -296,7 +296,7 @@ describe('Edge Caching & Cloudflare Worker Optimization', () => {
       const testEtag = '"media-etag-abcdef123"';
 
       setStorageBindings({
-        MEDIA_BUCKET: {
+        R2_MEDIA_BUCKET: {
           async put() {},
           async get(key) {
             if (key !== testKey) return null;
@@ -377,7 +377,7 @@ describe('Edge Caching & Cloudflare Worker Optimization', () => {
       const testEtag = '"media-etag-xyz987"';
 
       setStorageBindings({
-        MEDIA_BUCKET: {
+        R2_MEDIA_BUCKET: {
           async put() {},
           async get(key) {
             if (key !== testKey) return null;

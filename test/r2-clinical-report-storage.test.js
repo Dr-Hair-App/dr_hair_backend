@@ -101,7 +101,7 @@ const fixtures = [
 
 test('clinical report R2 upload streams supported document and image formats privately', async () => {
   const stored = [];
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put(key, value, options) { stored.push({ key, value: Buffer.from(value), options }); },
   } });
   try {
@@ -135,7 +135,7 @@ test('clinical report R2 upload streams supported document and image formats pri
 
 test('clinical report R2 upload resolves patient codes before choosing the private owner path', async () => {
   const stored = [];
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put(key, value, options) { stored.push({ key, options }); },
   } });
   try {
@@ -156,7 +156,7 @@ test('clinical report R2 upload resolves patient codes before choosing the priva
 
 test('clinical report R2 upload still rejects malformed patient identifiers', async () => {
   let putCalled = false;
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put() { putCalled = true; },
   } });
   try {
@@ -176,7 +176,7 @@ test('clinical report R2 upload still rejects malformed patient identifiers', as
 
 test('clinical report R2 upload rejects false MIME and malformed OOXML without storing an object', async () => {
   let putCalled = false;
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put() { putCalled = true; },
   } });
   try {
@@ -204,7 +204,7 @@ test('clinical report R2 upload rejects false MIME and malformed OOXML without s
 test('valid Office entry names are verified from the ZIP directory after the first 64 KiB', async () => {
   const bytes = ooxml('word/document.xml', Buffer.alloc(70 * 1024, 0x61));
   let stored = false;
-  setStorageBindings({ MEDIA_BUCKET: { async put() { stored = true; } } });
+  setStorageBindings({ R2_MEDIA_BUCKET: { async put() { stored = true; } } });
   try {
     const storage = new R2ClinicalReportUploadStorage();
     const result = await new Promise((resolve, reject) => {
@@ -228,7 +228,7 @@ test('clinical report upload keeps files over the compression buffer limit on ra
   let multipartOptions;
   const uploadedParts = [];
   let completed = false;
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put() {},
     async createMultipartUpload(key, options) {
       multipartOptions = { key, options };

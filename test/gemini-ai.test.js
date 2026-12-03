@@ -335,7 +335,7 @@ describe('GeminiAiService Unit & Integration Tests', () => {
       return bytes;
     };
     setStorageBindings({
-      MEDIA_BUCKET: { async put() {} },
+      R2_MEDIA_BUCKET: { async put() {} },
       IMAGES: {
         input() {
           let width = 0;

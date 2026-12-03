@@ -28,7 +28,7 @@ const heicHeader = (width = 1, height = 1) => {
 
 test('R2 stores clinical images privately and returns a bounded signed API URL', async () => {
   const objects = new Map();
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put(key, value, options) {
       const data = Buffer.from(value);
       objects.set(key, { data, options, size: data.length, arrayBuffer: async () => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) });
@@ -69,7 +69,7 @@ test('profile image references and orphan deletion verify owner metadata', async
   objects.set(key, {
     customMetadata: { ownerId: '42', purpose: 'profile', visibility: 'public' },
   });
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put() {},
     async head(objectKey) { return objects.get(objectKey) || null; },
     async delete(objectKey) { objects.delete(objectKey); },
@@ -111,7 +111,7 @@ test('indexed profile assets enforce owner scope and delete their source and der
     derivativeMime: 'image/webp', derivativeBytes: 50, derivativeSha256: 'b'.repeat(64),
     processingStatus: 'lossless_derivative_ready',
   });
-  setStorageBindings({ ADMIN_MEDIA_BUCKET: bucket, USER_MEDIA_BUCKET: bucket });
+  setStorageBindings({ R2_MEDIA_BUCKET: bucket });
   try {
     const images = new ImageStorage();
     assert.equal(await images.hasOwnedProfileImage(assetId, '42'), true);
@@ -128,7 +128,7 @@ test('indexed profile assets enforce owner scope and delete their source and der
 
 test('R2 media upload validates image bytes and stores the original without gzip', async () => {
   let stored;
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put(key, value, options) {
       assert.equal(Buffer.isBuffer(value), true, 'R2 receives a known-length Buffer');
       stored = { key, value, options };
@@ -168,7 +168,7 @@ test('R2 media upload keeps its source and stores a smaller lossless WebP varian
   webp.write('RIFF', 0);
   webp.write('WEBP', 8);
   setStorageBindings({
-    MEDIA_BUCKET: {
+    R2_MEDIA_BUCKET: {
       async put(key, value, options) { stored.set(key, { key, value: Buffer.from(value), options }); },
     },
     IMAGES: {
@@ -222,8 +222,7 @@ test('R2 media upload keeps exact source bytes and stores a smaller backend deri
   webp.write('RIFF', 0);
   webp.write('WEBP', 8);
   setStorageBindings({
-    ADMIN_MEDIA_BUCKET: bucket,
-    USER_MEDIA_BUCKET: bucket,
+    R2_MEDIA_BUCKET: bucket,
     IMAGES: {
       input(bytes) {
         assert.ok(Buffer.isBuffer(bytes));
@@ -270,7 +269,7 @@ test('R2 media upload preserves validated HEIC source and stores smaller WebP va
   webp.write('RIFF', 0);
   webp.write('WEBP', 8);
   setStorageBindings({
-    MEDIA_BUCKET: {
+    R2_MEDIA_BUCKET: {
       async put(key, value, options) { stored.set(key, { key, value: Buffer.from(value), options }); },
     },
     IMAGES: {
@@ -305,7 +304,7 @@ test('R2 media upload preserves validated HEIC source and stores smaller WebP va
 
 test('R2 media rejects a mismatched MIME signature before making an object', async () => {
   let putCalled = false;
-  setStorageBindings({ MEDIA_BUCKET: {
+  setStorageBindings({ R2_MEDIA_BUCKET: {
     async put() { putCalled = true; },
   } });
 
@@ -440,7 +439,7 @@ test('R2 media streams 5 MiB parts and enforces the 25 MiB file boundary', async
         };
       },
     };
-    setStorageBindings({ MEDIA_BUCKET: bucket });
+    setStorageBindings({ R2_MEDIA_BUCKET: bucket });
     const storage = new R2MediaStorage();
     async function* chunks() {
       let emitted = 0;

@@ -40,8 +40,7 @@ const sourceKeyForAsset = (objects, assetId) => [...objects.entries()]
 
 test('admin product multipart API creates, replaces, removes, and deletes R2 images safely', async (t) => {
   const originalProducts = [...store.products];
-  const adminObjects = new Map();
-  const userObjects = new Map();
+  const objects = new Map();
   const deletedKeys = [];
   const makeBucket = (objects) => ({
     async put(key, value, options) { objects.set(key, { value: Buffer.from(value), options }); },
@@ -49,8 +48,7 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
     async head(key) { return objects.has(key) ? { customMetadata: objects.get(key).options.customMetadata } : null; },
   });
   setStorageBindings({
-    ADMIN_MEDIA_BUCKET: makeBucket(adminObjects),
-    USER_MEDIA_BUCKET: makeBucket(userObjects),
+    R2_MEDIA_BUCKET: makeBucket(objects),
   });
 
   const container = createContainer();
@@ -79,8 +77,7 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
       assert.match(product.media[0].public_id, /^[a-f\d-]{36}$/i);
       assert.equal(product.media[0].altText, 'Front label');
       assert.equal(product.images[0], product.media[0].url);
-      assert.equal(typeof sourceKeyForAsset(adminObjects, product.media[0].asset_id), 'string');
-      assert.equal(userObjects.size, 0);
+      assert.equal(typeof sourceKeyForAsset(objects, product.media[0].asset_id), 'string');
       store.products = store.products.filter((item) => item.id !== product.id);
       store.products.unshift(product);
     });
@@ -88,7 +85,7 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
     const product = store.products.find((item) => item.name === 'Multipart Product Test');
     assert.ok(product);
     const originalAssetId = product.media[0].asset_id;
-    const originalKey = sourceKeyForAsset(adminObjects, originalAssetId);
+    const originalKey = sourceKeyForAsset(objects, originalAssetId);
     assert.ok(originalKey);
 
     await t.test('replaces image and deletes the previous R2 object only after update', async () => {
@@ -102,18 +99,17 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
       assert.equal(response.status, 200);
       const body = await response.json();
       const replacementAssetId = body.data.media[0].asset_id;
-      const replacementKey = sourceKeyForAsset(adminObjects, replacementAssetId);
+      const replacementKey = sourceKeyForAsset(objects, replacementAssetId);
       assert.notEqual(replacementAssetId, originalAssetId);
       assert.ok(replacementKey);
       assert.deepEqual(deletedKeys, [originalKey]);
-      assert.equal(adminObjects.has(originalKey), false);
-      assert.equal(adminObjects.has(replacementKey), true);
-      assert.equal(userObjects.size, 0);
+      assert.equal(objects.has(originalKey), false);
+      assert.equal(objects.has(replacementKey), true);
     });
 
     await t.test('empty media list removes the attached image from product and R2', async () => {
       const current = store.products.find((item) => item.id === product.id);
-      const oldKey = sourceKeyForAsset(adminObjects, current.media[0].asset_id);
+      const oldKey = sourceKeyForAsset(objects, current.media[0].asset_id);
       assert.ok(oldKey);
       const response = await fetch(`${baseUrl}/${encodeURIComponent(product.id)}`, {
         method: 'PATCH',
@@ -124,7 +120,7 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
       const body = await response.json();
       assert.deepEqual(body.data.media, []);
       assert.deepEqual(body.data.images, []);
-      assert.equal(adminObjects.has(oldKey), false);
+      assert.equal(objects.has(oldKey), false);
       assert.ok(deletedKeys.includes(oldKey));
     });
 

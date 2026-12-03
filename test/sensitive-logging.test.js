@@ -16,7 +16,7 @@ test('archive purge logs neither clinical report identifiers nor storage errors'
   console.warn = (...parts) => lines.push(parts.join(' '));
   try {
     const fakeBucket = { put: async () => {}, head: async () => ({}), delete: async () => {} };
-    setStorageBindings({ USER_MEDIA_BUCKET: fakeBucket, ADMIN_MEDIA_BUCKET: fakeBucket });
+    setStorageBindings({ R2_MEDIA_BUCKET: fakeBucket });
     const service = new PatientArchiveService({
       clinicalReportRepository: {
         listExpiredArchives: async () => [{ id: secret, userId: secret, public_id: `private/${secret}` }],

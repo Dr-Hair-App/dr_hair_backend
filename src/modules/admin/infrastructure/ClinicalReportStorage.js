@@ -26,7 +26,7 @@ export async function uploadClinicalReport(file, userId, { compress = true } = {
     throw new BadRequestError('A supported, signature-verified report file is required.');
   }
   const bucket = getMediaBucket();
-  if (!bucket) throw new Error('R2 USER_MEDIA_BUCKET is not configured.');
+  if (!bucket) throw new Error('R2_MEDIA_BUCKET is not configured.');
   // Losslessly compress text, PDF, and Office documents when gzip yields a smaller payload.
   // Images and already-compressed formats are preserved byte-for-byte.
   const isCompressible = typeof file.mimetype === 'string' && (
@@ -87,7 +87,7 @@ export async function deleteClinicalReport(assetId, { ownerUserId = null } = {})
     return new R2MediaStorage().deleteAsset(assetId, { ownerUserId });
   }
   const buckets = getBucketsForKey(assetId);
-  if (!buckets.length) throw new Error('R2 USER_MEDIA_BUCKET is not configured.');
+  if (!buckets.length) throw new Error('R2_MEDIA_BUCKET is not configured.');
   for (const bucket of buckets) {
     if (typeof bucket.head === 'function' && !(await bucket.head(assetId))) continue;
     await bucket.delete(assetId);

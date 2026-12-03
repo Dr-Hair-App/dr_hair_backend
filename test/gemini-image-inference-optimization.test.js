@@ -14,7 +14,7 @@ test('scalp detection sends resized inference-only WebP copies for the target im
   let bindingCalls = 0;
   let requestBody;
   setStorageBindings({
-    MEDIA_BUCKET: { async put() {} },
+    R2_MEDIA_BUCKET: { async put() {} },
     IMAGES: {
       input(bytes) {
         assert.equal(bytes.length, source.length);
@@ -58,7 +58,7 @@ test('scalp detection sends resized inference-only WebP copies for the target im
 });
 
 test('scalp detection does not send an oversized raw inline request when optimization is unavailable', async () => {
-  setStorageBindings({ MEDIA_BUCKET: { async put() {} } });
+  setStorageBindings({ R2_MEDIA_BUCKET: { async put() {} } });
   let requests = 0;
   try {
     const service = new GeminiAiService({
