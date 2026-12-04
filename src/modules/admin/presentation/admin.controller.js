@@ -927,9 +927,13 @@ export class AdminController {
       if (!photo || typeof photo.url !== 'string' || typeof photo.file_name !== 'string') throw new NotFoundError('Scalp photo not found.');
 
       const isAssetId = /^[a-f\d-]{36}$/i.test(String(photo.file_name || ''));
-      const isLegacyPatientKey = String(photo.file_name || '').replace(/^(production|testing)\//, '')
-        .startsWith(`drhair/images/user-${Number(patient.id)}/assessment/`);
-      if ((!isAssetId && !isLegacyPatientKey) || photo.file_name.includes('..')) {
+      const mediaKey = String(photo.file_name || '').replace(/^(production|testing)\//, '');
+      const isManagedPrivatePatientKey = [
+        `users/${String(patient.id)}/production/assessments/`,
+        `users/${String(patient.id)}/testing/assessments/`,
+        `drhair/images/user-${Number(patient.id)}/assessment/`,
+      ].some((prefix) => mediaKey.startsWith(prefix));
+      if ((!isAssetId && !isManagedPrivatePatientKey) || photo.file_name.includes('..')) {
         throw new BadRequestError('This scalp photo is not stored in an approved patient-upload folder.');
       }
 

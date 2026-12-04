@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestError } from '../../../shared/errors/index.js';
-import { environmentScopedMediaKey, getImageOptimizationBinding, getMediaBucket, getBucketsForKey } from '../../../shared/storage/runtime.js';
+import { getImageOptimizationBinding, getMediaBucket, getBucketsForKey, getMediaEnvironment } from '../../../shared/storage/runtime.js';
+import { userMediaKey } from '../../../shared/storage/media-keys.js';
 import { compressLosslessly, createPrivateDownloadUrl, optimizeImageForStorage } from '../../media/infrastructure/R2MediaStorage.js';
 import { MediaAssetRepository } from '../../media/infrastructure/MediaAssetRepository.js';
 import { clinicalReportFormat, validateReportSignature } from './R2ClinicalReportUploadStorage.js';
@@ -43,7 +44,7 @@ export async function uploadClinicalReport(file, userId, { compress = true } = {
   const id = file.id || randomUUID();
   const storedFormat = image ? 'webp' : format;
   const storedMime = image ? 'image/webp' : file.mimetype;
-  const key = environmentScopedMediaKey(`drhair/private-reports/user-${Number(userId)}/${id}.${storedFormat}`);
+  const key = userMediaKey({ userId: String(userId), environment: getMediaEnvironment(), category: 'reports', assetId: id, extension: storedFormat });
   const derivativeKey = !image && stored.compressed ? `${key}.lossless.gz` : null;
   const checksum = createHash('sha256').update(stored.buffer).digest('hex');
   await bucket.put(key, stored.buffer, {

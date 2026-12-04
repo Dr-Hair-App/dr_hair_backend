@@ -17,6 +17,14 @@ export const getImageOptimizationBinding = () => imageOptimizationBinding;
 export const getMediaBucket = () => storageBindings?.R2_MEDIA_BUCKET || null;
 export const getAdminMediaBucket = () => storageBindings?.R2_MEDIA_BUCKET || null;
 
+export const getMediaEnvironment = () => {
+  const configured = String(storageBindings?.DRHAIR_DEPLOYMENT_ENV || process.env.DRHAIR_DEPLOYMENT_ENV || '').trim().toLowerCase();
+  if (configured === 'production' || configured === 'testing') return configured;
+  return String(storageBindings?.NODE_ENV || process.env.NODE_ENV || 'production').trim().toLowerCase() === 'production'
+    ? 'production'
+    : 'testing';
+};
+
 export const getMediaEnvironmentPrefix = () => {
   const environment = String(storageBindings?.DRHAIR_DEPLOYMENT_ENV || process.env.DRHAIR_DEPLOYMENT_ENV || '').trim().toLowerCase();
   return ['production', 'testing'].includes(environment) ? `${environment}/` : '';

@@ -63,6 +63,7 @@ import { GenerateAssessmentDietPlanUseCase } from './modules/hair_test/applicati
 import { GenerateAssessmentRoutineUseCase } from './modules/hair_test/application/GenerateAssessmentRoutineUseCase.js';
 import { AssessmentProductAvailabilityService } from './modules/hair_test/application/AssessmentProductAvailabilityService.js';
 import { DetectScalpImageUseCase } from './modules/hair_test/application/DetectScalpImageUseCase.js';
+import { VerifyAndStoreScalpPhotoUseCase } from './modules/hair_test/application/VerifyAndStoreScalpPhotoUseCase.js';
 import { GetTreatmentHistoryUseCase } from './modules/treatment/application/GetTreatmentHistoryUseCase.js';
 import { GetReviewsUseCase } from './modules/review/application/GetReviewsUseCase.js';
 import { CreateReviewUseCase } from './modules/review/application/CreateReviewUseCase.js';
@@ -343,6 +344,10 @@ export const createContainer = (overrides = {}) => {
   const detectScalpImageUseCase = new DetectScalpImageUseCase({
     geminiAiService,
   });
+  const verifyAndStoreScalpPhotoUseCase = new VerifyAndStoreScalpPhotoUseCase({
+    detectScalpImageUseCase,
+    imageStorage,
+  });
 
   const getTreatmentHistoryUseCase = new GetTreatmentHistoryUseCase({
     treatmentRepository,
@@ -476,6 +481,7 @@ export const createContainer = (overrides = {}) => {
     generateAssessmentDietPlanUseCase,
     generateAssessmentRoutineUseCase,
     detectScalpImageUseCase,
+    verifyAndStoreScalpPhotoUseCase,
     hairTestRepository,
   });
 
@@ -622,6 +628,7 @@ export const createContainer = (overrides = {}) => {
     contentController,
     commerceController,
     supportController,
+    mediaController,
   });
   const adminAuthRouter = createAdminAuthRouter({ adminAuthController });
   const patientClinicalRouter = createPatientClinicalRouter({
@@ -698,6 +705,7 @@ export const createContainer = (overrides = {}) => {
       processQueuedAiAssessmentUseCase,
       generateAssessmentDietPlanUseCase,
       detectScalpImageUseCase,
+      verifyAndStoreScalpPhotoUseCase,
       getTreatmentHistoryUseCase,
       getReviewsUseCase,
       createReviewUseCase,

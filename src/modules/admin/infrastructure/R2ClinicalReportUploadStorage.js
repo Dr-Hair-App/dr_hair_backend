@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestError, PayloadTooLargeError } from '../../../shared/errors/index.js';
 import { config } from '../../../config/env.js';
-import { environmentScopedMediaKey, getImageOptimizationBinding, getMediaBucket } from '../../../shared/storage/runtime.js';
+import { getImageOptimizationBinding, getMediaBucket, getMediaEnvironment } from '../../../shared/storage/runtime.js';
+import { userMediaKey } from '../../../shared/storage/media-keys.js';
 import { resolvePatientId } from '../../../shared/utils/patient-code.js';
 import { compressLosslessly, detectImageMime, hasSafeImageDimensions, optimizeImageForStorage } from '../../media/infrastructure/R2MediaStorage.js';
 import { MediaAssetRepository } from '../../media/infrastructure/MediaAssetRepository.js';
@@ -96,7 +97,7 @@ export class R2ClinicalReportUploadStorage {
     if (!format) return callback(new BadRequestError('Upload a supported PDF, Office document, text file, or image report.'));
 
     const id = randomUUID();
-    let key = environmentScopedMediaKey(`drhair/private-reports/user-${ownerId}/${id}.${format}`);
+    let key = userMediaKey({ userId: ownerId, environment: getMediaEnvironment(), category: 'reports', assetId: id, extension: format });
     const limit = config.upload.maxFileSize;
     const partSize = 5 * 1024 * 1024;
     const maxCompressionCandidateSize = 8 * 1024 * 1024;
@@ -217,7 +218,7 @@ export class R2ClinicalReportUploadStorage {
           storedFormat = 'webp';
           storedBytes = optimized.buffer.length;
           imageProcessingStatus = optimized.processingStatus;
-          key = environmentScopedMediaKey(`drhair/private-reports/user-${ownerId}/${id}.webp`);
+          key = userMediaKey({ userId: ownerId, environment: getMediaEnvironment(), category: 'reports', assetId: id, extension: 'webp' });
           const storedChecksum = createHash('sha256').update(optimized.buffer).digest('hex');
           await bucket.put(key, optimized.buffer, {
             httpMetadata: { contentType: storedMime, cacheControl: 'private, no-store' },

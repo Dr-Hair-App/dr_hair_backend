@@ -78,6 +78,21 @@ export const createHairTestRouter = ({ hairTestController }) => {
     hairTestController.detectScalpImage,
   );
 
+  // The single client-prepared WebP is verified and stored only when AI accepts it.
+  const verifiedPhotoUploadFields = uploadScalpPhotos.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'original', maxCount: 1 },
+  ]);
+  router.post(
+    '/photos/verify-and-store',
+    authenticateToken,
+    requireRegisteredUser,
+    enforceUploadRequestSize,
+    scalpDetectionDailyLimit,
+    verifiedPhotoUploadFields,
+    hairTestController.verifyAndStoreScalpPhoto,
+  );
+
   return router;
 };
 

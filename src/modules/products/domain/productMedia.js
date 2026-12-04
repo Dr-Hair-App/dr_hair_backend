@@ -1,10 +1,12 @@
-const PRODUCT_MEDIA_PREFIX = 'drhair/images/admin/product/';
+const PRODUCT_MEDIA_PREFIX = 'public/';
+const LEGACY_PRODUCT_MEDIA_PREFIX = 'drhair/images/admin/product/';
 
 function normalizeKey(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   const candidate = value.trim();
   if (/^[a-f\d-]{36}$/i.test(candidate)) return candidate;
-  if (candidate.startsWith(PRODUCT_MEDIA_PREFIX)) return candidate;
+  if (/^public\/(production|testing)\/products\//.test(candidate)
+    || candidate.startsWith(LEGACY_PRODUCT_MEDIA_PREFIX)) return candidate;
 
   try {
     const pathname = new URL(candidate).pathname;
@@ -15,7 +17,9 @@ function normalizeKey(value) {
       .split('/')
       .map((part) => decodeURIComponent(part))
       .join('/');
-    return key.startsWith(PRODUCT_MEDIA_PREFIX) || /^[a-f\d-]{36}$/i.test(key) ? key : null;
+    return /^public\/(production|testing)\/products\//.test(key)
+      || key.startsWith(LEGACY_PRODUCT_MEDIA_PREFIX)
+      || /^[a-f\d-]{36}$/i.test(key) ? key : null;
   } catch {
     return null;
   }
@@ -45,7 +49,8 @@ export function getProductR2MediaKeys(product) {
 
 export function isManagedProductR2Key(key) {
   return typeof key === 'string'
-    && key.replace(/^(production|testing)\//, '').startsWith(PRODUCT_MEDIA_PREFIX)
+    && (/^public\/(production|testing)\/products\//.test(key)
+      || key.replace(/^(production|testing)\//, '').startsWith(LEGACY_PRODUCT_MEDIA_PREFIX))
     && key.length <= 400
     && !key.includes('..');
 }

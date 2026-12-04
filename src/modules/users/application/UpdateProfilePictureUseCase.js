@@ -56,15 +56,16 @@ export class UpdateProfilePictureUseCase {
       { contentType: file.mimetype || 'image/jpeg' },
     );
     let updatedUser;
+    const canonicalProfileUrl = stored.secureUrl?.split('?')[0] || stored.secureUrl;
     try {
-      updatedUser = await this.userRepository.updateAvatar(userId, stored.secureUrl);
+      updatedUser = await this.userRepository.updateAvatar(userId, canonicalProfileUrl);
     } catch (error) {
       await this.imageStorage.deleteImage(stored.publicId, { ownerUserId: userId }).catch(() => null);
       throw error;
     }
 
     return {
-      profileUrl: stored.secureUrl,
+      profileUrl: canonicalProfileUrl,
       user: updatedUser,
       message: 'Profile photo updated successfully.',
     };

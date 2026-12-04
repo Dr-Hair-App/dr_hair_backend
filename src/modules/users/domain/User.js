@@ -1,4 +1,30 @@
 import { formatPatientCode } from '../../../shared/utils/patient-code.js';
+import { createPrivateDownloadUrl } from '../../media/infrastructure/R2MediaStorage.js';
+import { config } from '../../../config/env.js';
+
+function signedProfileMediaUrl(profileUrl, userId) {
+  if (typeof profileUrl !== 'string' || !profileUrl.trim()) return profileUrl;
+  try {
+    const parsed = new URL(profileUrl);
+    if (parsed.origin !== new URL(config.baseUrl).origin) return profileUrl;
+    const marker = '/api/v1/media/assets/';
+    const markerIndex = parsed.pathname.indexOf(marker);
+    if (markerIndex < 0) return profileUrl;
+    const key = parsed.pathname.slice(markerIndex + marker.length)
+      .split('/')
+      .map((part) => decodeURIComponent(part))
+      .join('/');
+    const isAssetId = /^[a-f\d-]{36}$/i.test(key);
+    const newUserProfile = key.match(/^users\/([a-zA-Z0-9_-]+)\/(production|testing)\/profiles\/[a-zA-Z0-9_.-]+$/i);
+    const oldUserProfile = key.match(/^drhair\/images\/(?:user-([a-zA-Z0-9_-]+)\/profile\/[a-zA-Z0-9_.-]+|profiles\/user-([a-zA-Z0-9_-]+)\.[a-zA-Z0-9]+)$/i);
+    const keyOwnerId = newUserProfile?.[1] || oldUserProfile?.[1] || oldUserProfile?.[2];
+    const isUserProfileKey = keyOwnerId === String(userId);
+    if (!isAssetId && !isUserProfileKey) return profileUrl;
+    return createPrivateDownloadUrl(key, 'webp', { expiresInSeconds: 3600 });
+  } catch {
+    return profileUrl;
+  }
+}
 
 /**
  * User Domain Entity
@@ -71,7 +97,7 @@ export class User {
       occupation: this.occupation,
       medical_conditions: this.medical_conditions,
       platform: this.platform,
-      profile_url: this.profile_url,
+      profile_url: signedProfileMediaUrl(this.profile_url, this.id),
       role: this.role,
       status: this.status,
       is_blocked: this.is_blocked,

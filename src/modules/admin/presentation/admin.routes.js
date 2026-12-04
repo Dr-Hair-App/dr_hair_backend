@@ -38,9 +38,13 @@ export const clinicalReportReadPermissions = ['documents.view', 'reports.approve
 export const clinicalReportListPermissions = [...clinicalReportReadPermissions, 'documents.share', 'reports.share'];
 export const clinicalReportMinePermissions = clinicalReportUploadPermissions;
 
-export const createAdminRouter = ({ adminController, notificationController, videoController, appointmentController, contentController, commerceController, supportController }) => {
+export const createAdminRouter = ({ adminController, notificationController, videoController, appointmentController, contentController, commerceController, supportController, mediaController = null }) => {
   const router = Router();
   router.use(authenticateToken, requireAdmin);
+
+  if (typeof mediaController?.migrateLayout === 'function') {
+    router.post('/storage/r2-media-layout/migrate', requireSuperAdmin, mediaController.migrateLayout);
+  }
 
   router.get('/me', adminController.getCurrentAdmin);
   router.get('/dashboard/summary', adminController.getDashboardSummary);

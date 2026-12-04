@@ -9,6 +9,7 @@ export class HairTestController {
     generateAssessmentDietPlanUseCase,
     generateAssessmentRoutineUseCase,
     detectScalpImageUseCase,
+    verifyAndStoreScalpPhotoUseCase,
     hairTestRepository,
   }) {
     this.submitHairTestUseCase = submitHairTestUseCase;
@@ -17,6 +18,7 @@ export class HairTestController {
     this.generateAssessmentDietPlanUseCase = generateAssessmentDietPlanUseCase;
     this.generateAssessmentRoutineUseCase = generateAssessmentRoutineUseCase;
     this.detectScalpImageUseCase = detectScalpImageUseCase;
+    this.verifyAndStoreScalpPhotoUseCase = verifyAndStoreScalpPhotoUseCase;
     this.hairTestRepository = hairTestRepository;
   }
 
@@ -184,6 +186,25 @@ export class HairTestController {
         message: result.message,
         data: result,
       });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  verifyAndStoreScalpPhoto = async (req, res, next) => {
+    try {
+      const image = req.files?.image?.[0];
+      const original = req.files?.original?.[0];
+      if (!image) throw new BadRequestError('A WebP image is required for verification and storage.');
+      const result = await this.verifyAndStoreScalpPhotoUseCase.execute({
+        userId: req.user?.id,
+        imageBuffer: image.buffer,
+        mimeType: image.mimetype,
+        originalBuffer: original?.buffer || image.buffer,
+        originalMimeType: original?.mimetype || image.mimetype,
+        label: req.body?.label || 'Scalp',
+      });
+      return sendSuccess(res, { message: result.message, data: result });
     } catch (err) {
       next(err);
     }

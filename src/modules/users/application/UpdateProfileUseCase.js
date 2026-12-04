@@ -34,7 +34,13 @@ const validateProfileUrl = async (profileUrl, userId, imageStorage) => {
   if (!await imageStorage.hasOwnedProfileImage(key, userId)) {
     throw new UnauthorizedError('That uploaded profile image does not belong to this account.');
   }
-  return profileUrl.trim();
+  return `${config.baseUrl.replace(/\/$/, '')}/api/v1/media/assets/${encodeURIComponent(key)}`;
+};
+
+const canonicalTrustedProfileUrl = (profileUrl) => {
+  const key = profileKeyFromUrl(profileUrl);
+  if (key === null) return null;
+  return `${config.baseUrl.replace(/\/$/, '')}/api/v1/media/assets/${encodeURIComponent(key)}`;
 };
 
 export class UpdateProfileUseCase {
@@ -90,7 +96,7 @@ export class UpdateProfileUseCase {
     if (typeof occupation !== 'undefined') updatePayload.occupation = String(occupation || '').trim() || null;
     if (typeof profileUrl !== 'undefined') {
       updatePayload.profile_url = profileUrlIsTrustedUpload
-        ? profileUrl
+        ? canonicalTrustedProfileUrl(profileUrl)
         : await validateProfileUrl(profileUrl, userId, this.imageStorage);
     }
 

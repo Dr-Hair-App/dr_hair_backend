@@ -22,12 +22,7 @@ const configureBindings = (runtimeEnv: typeof env): void => {
   if (runtimeEnv.DB && typeof runtimeEnv.DB.prepare === "function") {
     setWorkerBindings(runtimeEnv);
   }
-  if (
-    (runtimeEnv.R2_MEDIA_BUCKET && typeof runtimeEnv.R2_MEDIA_BUCKET.put === "function") ||
-    (runtimeEnv.MEDIA_BUCKET && typeof runtimeEnv.MEDIA_BUCKET.put === "function") ||
-    (runtimeEnv.ADMIN_MEDIA_BUCKET && typeof runtimeEnv.ADMIN_MEDIA_BUCKET.put === "function") ||
-    (runtimeEnv.USER_MEDIA_BUCKET && typeof runtimeEnv.USER_MEDIA_BUCKET.put === "function")
-  ) {
+  if (runtimeEnv.R2_MEDIA_BUCKET && typeof runtimeEnv.R2_MEDIA_BUCKET.put === "function") {
     setStorageBindings(runtimeEnv);
   }
 };

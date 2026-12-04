@@ -153,7 +153,7 @@ test('clinical report R2 upload preserves documents and stores image reports as 
       if (derivative) assert.deepEqual(gunzipSync(derivative.value), bytes);
       assert.match(file.public_id, /^[a-f0-9-]{36}$/);
       assert.equal(file.scanningStatus, 'not_scanned');
-      assert.match(file.key, /^drhair\/private-reports\/user-42\/[a-f0-9-]+\./);
+      assert.match(file.key, /^users\/42\/(production|testing)\/reports\/[a-f0-9-]+\./);
       assert.equal(stored.at(-1).options.customMetadata.visibility, 'private');
       assert.equal(stored.at(-1).options.customMetadata.scanningStatus, 'not_scanned');
       assert.equal(file.sha256.length, 64);
@@ -177,7 +177,7 @@ test('clinical report R2 upload resolves patient codes before choosing the priva
         stream: Readable.from([WEBP]),
       }, (error, result) => error ? reject(error) : resolve(result));
     });
-    assert.match(file.key, /^drhair\/private-reports\/user-1\//);
+    assert.match(file.key, /^users\/1\/(production|testing)\/reports\//);
     assert.equal(stored[0].options.customMetadata.ownerId, '1');
   } finally {
     clearStorageBindings();

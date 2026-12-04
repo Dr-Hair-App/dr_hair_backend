@@ -78,6 +78,28 @@ describe('Admin patient record', () => {
     assert.equal(bad.error?.statusCode, 403);
   });
 
+  it('allows removal of assessment images under the new private users root', async () => {
+    const key = 'users/42/testing/assessments/front.webp';
+    let deletedKey = null;
+    const controller = new AdminController({
+      userRepository: { findById: async () => patient },
+      hairTestRepository: {
+        findByIdAndUserId: async () => ({ id: 501, reference_no: 'HT-TEST-0501', scalp_photos: [{ file_name: key, url: 'https://api.example.test/media/front' }] }),
+        removeScalpPhoto: async () => ({ file_name: key }),
+        restoreScalpPhoto: async () => {},
+      },
+      imageStorage: { deleteImage: async (fileName) => { deletedKey = fileName; } },
+      patientActivityRepository: { record: async () => {} },
+    });
+
+    const result = await invoke(controller.deletePatientScalpPhoto, {
+      params: { userId: '42', assessmentId: '501', photoIndex: '0' },
+      user: { role: 'super_admin', email: 'doctor@example.test' },
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(deletedKey, key);
+  });
+
   it('does not upload a report whose file contents do not match its claimed type', async () => {
     const controller = new AdminController({
       userRepository: { findById: async () => patient },

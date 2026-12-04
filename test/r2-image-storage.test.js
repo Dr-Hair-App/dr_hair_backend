@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { setStorageBindings, clearStorageBindings } from '../src/shared/storage/runtime.js';
+import { logger } from '../src/shared/utils/logger.js';
 import { hasSafeImageDimensions, optimizeImageForInference, optimizeImageForStorage, R2MediaStorage, verifyPrivateMediaSignature } from '../src/modules/media/infrastructure/R2MediaStorage.js';
 import { R2ImageStorage as ImageStorage } from '../src/modules/media/infrastructure/R2ImageStorage.js';
 import { MediaAssetRepository } from '../src/modules/media/infrastructure/MediaAssetRepository.js';
@@ -58,9 +59,91 @@ test('waits for the Cloudflare Images output result before reading its response'
   assert.equal(result.contentType, 'image/webp');
 });
 
+test('logs the safe Cloudflare conversion stage and error for a failed image', async () => {
+  const entries = [];
+  const originalLoggerError = logger.error;
+  logger.error = (message, details) => entries.push({ message, details });
+
+  try {
+    await assert.rejects(
+      optimizeImageForStorage(
+        Buffer.concat([pngHeader(), Buffer.from('private-image-pixels')]),
+        'image/png',
+        {
+          input() {
+            return { output: async () => { throw new TypeError('binding output rejected'); } };
+          },
+        },
+        { requestId: 'req_test-image-conversion' },
+      ),
+      /could not be converted to WebP/,
+    );
+
+    assert.deepEqual(entries, [{
+      message: 'media.webp_conversion_failed',
+      details: {
+        request_id: 'req_test-image-conversion',
+        source_mime: 'image/png',
+        source_bytes: Buffer.concat([pngHeader(), Buffer.from('private-image-pixels')]).length,
+        source_width: null,
+        source_height: null,
+        stage: 'output',
+        error_name: 'TypeError',
+        error_message: 'binding output rejected',
+      },
+    }]);
+    assert.doesNotMatch(JSON.stringify(entries), /private-image-pixels/);
+  } finally {
+    logger.error = originalLoggerError;
+  }
+});
+
+test('serializes WebP conversions for images in one multipart request', async () => {
+  const webp = webpBytes('converted');
+  let activeConversions = 0;
+  let maxActiveConversions = 0;
+  setStorageBindings({
+    R2_MEDIA_BUCKET: { async put() {} },
+    IMAGES: {
+      input() {
+        return {
+          output: async () => {
+            activeConversions++;
+            maxActiveConversions = Math.max(maxActiveConversions, activeConversions);
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            activeConversions--;
+            return { response: () => new Response(webp) };
+          },
+        };
+      },
+    },
+  });
+
+  try {
+    const storage = new R2MediaStorage();
+    const req = {
+      headers: { 'x-media-purpose': 'assessment' },
+      user: { id: 42, role: 'patient' },
+      route: { path: '/submit_form' },
+    };
+    const original = Buffer.concat([pngHeader(), Buffer.from('valid-test-image')]);
+    await Promise.all(Array.from({ length: 5 }, (_, index) => new Promise((resolve, reject) => {
+      storage._handleFile(req, {
+        fieldname: `photo_${['front', 'top', 'left', 'right', 'back'][index]}`,
+        mimetype: 'image/png',
+        stream: Readable.from([original]),
+      }, (error) => error ? reject(error) : resolve());
+    })));
+
+    assert.equal(maxActiveConversions, 1);
+  } finally {
+    clearStorageBindings();
+  }
+});
+
 test('R2 stores clinical images privately and returns a bounded signed API URL', async () => {
   const objects = new Map();
-  setStorageBindings({ IMAGES: imagesBinding(), R2_MEDIA_BUCKET: {
+  setStorageBindings({ DRHAIR_DEPLOYMENT_ENV: 'testing', IMAGES: imagesBinding(), R2_MEDIA_BUCKET: {
     async put(key, value, options) {
       const data = Buffer.from(value);
       objects.set(key, { data, options, size: data.length, arrayBuffer: async () => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) });
@@ -95,6 +178,53 @@ test('R2 stores clinical images privately and returns a bounded signed API URL',
   }
 });
 
+test('patient profile images use the private users root with production/testing scope', async (t) => {
+  const objects = new Map();
+  setStorageBindings({
+    DRHAIR_DEPLOYMENT_ENV: 'testing',
+    IMAGES: imagesBinding(),
+    R2_MEDIA_BUCKET: {
+      async put(key, value, options) {
+        const data = Buffer.from(value);
+        objects.set(key, { data, options, size: data.length });
+      },
+      async head(key) { return objects.get(key) || null; },
+    },
+  });
+  t.after(clearStorageBindings);
+
+  const uploaded = await new ImageStorage().uploadImage(
+    Buffer.concat([pngHeader(), Buffer.from('profile-image')]),
+    'user-42/profile',
+    'user-42',
+    { contentType: 'image/png' },
+  );
+  assert.match(uploaded.key, /^users\/42\/testing\/profiles\/[a-f0-9-]+\.webp$/);
+  assert.equal(objects.get(uploaded.key).options.customMetadata.visibility, 'private');
+  assert.equal(new URL(uploaded.secureUrl).searchParams.has('sig'), true);
+});
+
+test('assessment uploads accept phone originals up to the existing 100 megapixel ceiling', async () => {
+  const objects = new Map();
+  setStorageBindings({ IMAGES: imagesBinding(), R2_MEDIA_BUCKET: {
+    async put(key, value, options) { objects.set(key, { value: Buffer.from(value), options }); },
+    async delete(key) { objects.delete(key); },
+  } });
+  try {
+    const storage = new ImageStorage();
+    const uploaded = await storage.uploadImage(
+      Buffer.concat([pngHeader(10_000, 5_000), Buffer.from('large-phone-photo')]),
+      'user-42/assessment',
+      undefined,
+      { deliveryType: 'authenticated', contentType: 'image/png' },
+    );
+    assert.equal(uploaded.format, 'webp');
+    assert.equal(objects.size, 1);
+  } finally {
+    clearStorageBindings();
+  }
+});
+
 test('profile image references and orphan deletion verify owner metadata', async () => {
   const objects = new Map();
   const key = 'drhair/images/user-42/profile/avatar.webp';
@@ -119,6 +249,27 @@ test('profile image references and orphan deletion verify owner metadata', async
     );
     assert.equal(objects.has(key), true);
     await media.deleteOwnedOrphan({ publicId: key, resourceType: 'image', ownerId: 42, isAdmin: false });
+    assert.equal(objects.has(key), false);
+  } finally {
+    clearStorageBindings();
+  }
+});
+
+test('unindexed private profile objects require matching user ownership before deletion', async () => {
+  const objects = new Map();
+  const key = 'users/42/testing/profiles/avatar.webp';
+  objects.set(key, { customMetadata: { ownerId: '42', purpose: 'profile', visibility: 'private' } });
+  setStorageBindings({ DRHAIR_DEPLOYMENT_ENV: 'testing', R2_MEDIA_BUCKET: {
+    async put() {},
+    async head(objectKey) { return objects.get(objectKey) || null; },
+    async delete(objectKey) { objects.delete(objectKey); },
+  } });
+  try {
+    const images = new ImageStorage();
+    assert.equal(await images.hasOwnedProfileImage(key, '42'), true);
+    await assert.rejects(images.deleteImage(key, { ownerUserId: '41' }), /owner/i);
+    assert.equal(objects.has(key), true);
+    await images.deleteImage(key, { ownerUserId: '42' });
     assert.equal(objects.has(key), false);
   } finally {
     clearStorageBindings();
@@ -181,7 +332,7 @@ test('R2 media upload converts validated image bytes and stores only WebP', asyn
     });
 
     assert.equal(stored.key, result.key);
-    assert.match(stored.key, /^drhair\/images\/admin\/product\/.*\.webp$/);
+    assert.match(stored.key, /^public\/testing\/products\/[a-f0-9-]+\.webp$/);
     assert.equal(stored.options.customMetadata.compression, undefined);
     assert.equal(result.compressed, true);
     assert.equal(result.originalBytes, original.length);

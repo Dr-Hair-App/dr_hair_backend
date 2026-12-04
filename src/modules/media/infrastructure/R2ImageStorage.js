@@ -15,7 +15,10 @@ export class R2ImageStorage {
     const indexed = await this.mediaAssetRepository.findOwnedById(publicId, userId);
     if (indexed) return indexed.bucketKind === 'user' && indexed.purpose === 'profile';
     const key = String(publicId || '').replace(/^(production|testing)\//, '');
+    const user = String(userId);
     const ownedPrefixes = [
+      `users/${user}/production/profiles/`,
+      `users/${user}/testing/profiles/`,
       `drhair/images/profiles/user-${Number(userId)}.`,
       `drhair/images/user-${Number(userId)}/profile/`,
     ];
@@ -28,19 +31,23 @@ export class R2ImageStorage {
     return Boolean(asset
       && asset.customMetadata?.ownerId === String(userId)
       && asset.customMetadata?.purpose === 'profile'
-      && asset.customMetadata?.visibility === 'public');
+      && (key.startsWith('users/')
+        ? asset.customMetadata?.visibility === 'private'
+        : ['private', 'public'].includes(asset.customMetadata?.visibility)));
   }
 
   async uploadImage(buffer, subfolder, publicId, { deliveryType = 'public', contentType = 'image/jpeg' } = {}) {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new Error('An image buffer is required for R2 upload.');
     let folder = String(subfolder || 'images').replace(/[^a-zA-Z0-9/_-]/g, '').replace(/^\/+|\/+$/g, '');
+    const isAssessmentImage = /(?:^|\/)assessment(?:\/|$)/.test(folder);
     const normalizedContentType = contentType === 'image/jpg' ? 'image/jpeg' : contentType;
     if (!Object.values(mimeByFormat).includes(normalizedContentType)) throw new Error('Unsupported R2 image content type.');
     if (detectImageMime(buffer.subarray(0, 32)) !== normalizedContentType) {
       throw new Error('The image file contents do not match the selected file type.');
     }
-    if (!hasSafeImageDimensions(normalizedContentType, buffer.subarray(0, Math.min(buffer.length, 2 * 1024 * 1024)))) {
-      throw new Error('The image dimensions could not be verified or exceed the 40 megapixel upload limit.');
+    const maxPixels = isAssessmentImage ? 100_000_000 : 40_000_000;
+    if (!hasSafeImageDimensions(normalizedContentType, buffer.subarray(0, Math.min(buffer.length, 2 * 1024 * 1024)), { maxPixels })) {
+      throw new Error(`The image dimensions could not be verified or exceed the ${maxPixels / 1_000_000} megapixel upload limit.`);
     }
     const ownerId = folder.match(/user-(\d+)/)?.[1] || String(publicId || '').match(/user-(\d+)/)?.[1];
     if (!ownerId) throw new Error('A patient ID is required for a user media upload.');
@@ -52,8 +59,9 @@ export class R2ImageStorage {
       headers: { 'x-media-purpose': purpose },
       user: { id: ownerId, role: 'user' },
       params: {},
+      route: { path: isAssessmentImage ? '/submit_form' : '' },
     }, {
-      fieldname: 'file',
+      fieldname: isAssessmentImage ? 'photo_front' : 'file',
       originalname: publicId || `upload.${formatFor(normalizedContentType)}`,
       mimetype: normalizedContentType,
       stream: Readable.from([buffer]),
@@ -87,11 +95,27 @@ export class R2ImageStorage {
     const buckets = getBucketsForKey(publicId);
     if (!buckets.length) throw new Error('R2_MEDIA_BUCKET is not configured.');
     for (const bucket of buckets) {
-      if (typeof bucket.head === 'function' && !(await bucket.head(publicId))) continue;
+      const object = typeof bucket.head === 'function' ? await bucket.head(publicId) : null;
+      if (!object) continue;
+      const key = String(publicId).replace(/^(production|testing)\//, '');
+      const user = String(ownerUserId ?? '');
+      const isNewPrivateProfile = [
+        `users/${user}/production/profiles/`,
+        `users/${user}/testing/profiles/`,
+      ].some((prefix) => String(publicId).startsWith(prefix));
+      const isLegacyProfile = [
+        `drhair/images/user-${Number(ownerUserId)}/profile/`,
+        `drhair/images/profiles/user-${Number(ownerUserId)}.`,
+      ].some((prefix) => key.startsWith(prefix));
+      if (!ownerUserId || (!isNewPrivateProfile && !isLegacyProfile)
+        || object.customMetadata?.ownerId !== user
+        || object.customMetadata?.purpose !== 'profile'
+        || (isNewPrivateProfile && object.customMetadata?.visibility !== 'private')) {
+        throw new Error('Only the verified profile media owner can delete this image.');
+      }
       await bucket.delete(publicId);
       return { result: 'ok' };
     }
-    await buckets[0].delete(publicId);
     return { result: 'ok' };
   }
 

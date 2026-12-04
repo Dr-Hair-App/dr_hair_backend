@@ -23,6 +23,31 @@ tags:
   - name: Patient app
   - name: Support
 paths:
+  /api/v1/admin/storage/r2-media-layout/migrate:
+    post:
+      tags: [Admin, Media]
+      summary: Inspect or migrate managed legacy R2 media keys
+      description: Super Admin only. Inventory is read-only. Migrate mode copies each classified object to the current environment's users/ or public/ root, verifies the SHA-256 and size, rewrites D1 media references, verifies them, and only then removes the old key. Unclassified keys and failed copies are retained. Requires the exact confirmation value because migrate mode deletes verified source keys.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirmation: { type: string, const: MOVE_R2_MEDIA_TO_TWO_ROOTS }
+                mode: { type: string, enum: [inventory, migrate], default: inventory }
+                cursor: { type: string, maxLength: 4000 }
+                limit: { type: integer, minimum: 1, maximum: 50 }
+              required: [confirmation]
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
   /api/v1/media:
     delete:
       tags: [Media]
@@ -611,7 +636,7 @@ paths:
     post:
       tags: [Hair tests]
       summary: Submit a hair and scalp assessment
-      description: Submit questionnaire answers and up to five original scalp photos with optional optimized derivatives in one multipart request (up to ten total files). Images stream directly into private R2 storage with bounded memory. The same Gemini assessment request includes up to five optimized private images (maximum 2 MiB each and 10 MiB aggregate) and returns `scalp_photo_verification` with one visual scalp/screenshot/clarity result per stored photo; photos that cannot be included or verified are explicitly `verificationUnavailable`. Verification results are persisted on each `scalp_photos` item by stable `file_name`, and are returned by submission and assessment-history APIs. This check does not establish photo provenance or ownership and is not a diagnosis. If the AI provider is unavailable, a deterministic fallback result is returned and saved without marking any photo genuine. Each file is limited to 25 MiB, the complete multipart request is limited to 90 MiB to stay below Cloudflare's ingress ceiling, and text fields are limited to 64 fields of at most 16 KiB each with at most 80 total parts. Assessment submission is limited to ten per patient per India-local day. Available products are matched server-side only when the patient shop is enabled and items are active and in stock. Critical cases return clinician_review_required and omit self-care recommendations.
+      description: Submit questionnaire answers and stable canonical URLs for previously AI-verified, private R2 scalp photos. New clients upload and verify each photo separately through `/api/v1/hair-tests/photos/verify-and-store`, then submit references only. Legacy clients may still attach up to five original images with optional optimized derivatives. Assessment submission is limited to ten per patient per India-local day. Available products are matched server-side only when the patient shop is enabled and items are active and in stock. Critical cases return clinician_review_required and omit self-care recommendations.
       x-legacy-path: /HairTest/submit_form
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -645,11 +670,11 @@ paths:
                     photo_right_optimized: { type: string, format: binary, description: Optional optimized right-side image for AI processing, maximum 25 MiB }
                     photo_back: { type: string, format: binary, description: Original back image, maximum 25 MiB }
                     photo_back_optimized: { type: string, format: binary, description: Optional optimized back image for AI processing, maximum 25 MiB }
-                    photo_front_url: { type: string, format: uri, description: Legacy URL compatibility field. New clients should attach photo_front directly in this multipart request. }
-                    photo_top_url: { type: string, format: uri, description: Legacy URL compatibility field. New clients should attach photo_top directly in this multipart request. }
-                    photo_left_url: { type: string, format: uri, description: Legacy URL compatibility field. New clients should attach photo_left directly in this multipart request. }
-                    photo_right_url: { type: string, format: uri, description: Legacy URL compatibility field. New clients should attach photo_right directly in this multipart request. }
-                    photo_back_url: { type: string, format: uri, description: Legacy URL compatibility field. New clients should attach photo_back directly in this multipart request. }
+                    photo_front_url: { type: string, description: Canonical media URL returned by photos/verify-and-store. }
+                    photo_top_url: { type: string, description: Canonical media URL returned by photos/verify-and-store. }
+                    photo_left_url: { type: string, description: Canonical media URL returned by photos/verify-and-store. }
+                    photo_right_url: { type: string, description: Canonical media URL returned by photos/verify-and-store. }
+                    photo_back_url: { type: string, description: Canonical media URL returned by photos/verify-and-store. }
       responses:
         '200':
           description: Assessment stored with AI result or queued result and per-photo visual verification.
@@ -682,6 +707,31 @@ paths:
                               reason: { type: string, example: ASSESSMENT_ALREADY_SUBMITTED }
                               reference_no: { type: string, example: HT-2026-0101 }
         '413': { description: Complete multipart request exceeds 90 MiB }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+
+  /api/v1/hair-tests/photos/verify-and-store:
+    post:
+      tags: [Hair tests]
+      summary: Verify and store one assessment photo
+      description: Authenticated patients send a compressed verification preview and one prepared original. The API calls the vision provider first. It converts and saves the original as a private WebP R2 asset only when the result is hairDetected; other results never write an image object. The response includes a stable canonical media URL for the final assessment submit request. Each part is limited to 25 MiB.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image, original]
+              properties:
+                label: { type: string, maxLength: 80 }
+                image: { type: string, format: binary, description: Compressed preview used for AI verification. }
+                original: { type: string, format: binary, description: Prepared source image saved as lossless WebP only after AI confirmation. }
+      responses:
+        '200': { description: Verification result, with asset_id and asset_url only when the photo is confirmed and stored. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: A file exceeds 25 MiB or the multipart request exceeds 90 MiB. }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
 

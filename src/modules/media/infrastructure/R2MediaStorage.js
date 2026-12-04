@@ -2,8 +2,10 @@ import { randomUUID, createHmac, createHash, timingSafeEqual } from 'node:crypto
 import { Readable } from 'node:stream';
 import { BadRequestError, NotFoundError, PayloadTooLargeError } from '../../../shared/errors/index.js';
 import { config } from '../../../config/env.js';
-import { environmentScopedMediaKey, getAdminMediaBucket, getBucketsForKey, getImageOptimizationBinding, getMediaBucket, getUploadBucket } from '../../../shared/storage/runtime.js';
+import { logger } from '../../../shared/utils/logger.js';
+import { getAdminMediaBucket, getBucketsForKey, getImageOptimizationBinding, getMediaBucket, getMediaEnvironment, getUploadBucket } from '../../../shared/storage/runtime.js';
 import { MediaAssetRepository } from './MediaAssetRepository.js';
+import { publicMediaKey, userMediaKey } from '../../../shared/storage/media-keys.js';
 
 const mediaPurposes = new Set(['general', 'profile', 'assessment', 'progress', 'content', 'product']);
 const extFor = (mime) => ({ 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif', 'image/heic': 'heic', 'image/heif': 'heif', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-m4v': 'm4v', 'application/pdf': 'pdf' })[mime] || 'bin';
@@ -110,9 +112,16 @@ export function hasSafeImageDimensions(mimeType, prefix, { maxPixels = 40_000_00
 
 const normalizedImageMime = (mime) => mime === 'image/jpg' ? 'image/jpeg' : mime;
 
+function queueImageConversionForRequest(req, conversion) {
+  const previous = req._drHairImageConversionQueue || Promise.resolve();
+  const current = previous.catch(() => undefined).then(conversion);
+  req._drHairImageConversionQueue = current.then(() => undefined, () => undefined);
+  return current;
+}
+
 /** R2 images are always stored as WebP. Cloudflare Images converts source
  * pixels losslessly (quality 100); existing WebP objects need no conversion. */
-export async function optimizeImageForStorage(buffer, mimeType, binding = getImageOptimizationBinding(), { preserveSource = false } = {}) {
+export async function optimizeImageForStorage(buffer, mimeType, binding = getImageOptimizationBinding(), { preserveSource = false, requestId = null, sourceDimensions = null } = {}) {
   const original = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
   const normalizedMime = normalizedImageMime(mimeType);
   if (preserveSource) throw new BadRequestError('Image source preservation is disabled; images must be converted to WebP before storage.');
@@ -129,20 +138,38 @@ export async function optimizeImageForStorage(buffer, mimeType, binding = getIma
   if (!['image/jpeg', 'image/png', 'image/gif', 'image/avif', 'image/heic', 'image/heif'].includes(normalizedMime)) {
     throw new BadRequestError(`Unsupported image type for WebP conversion: ${normalizedMime}.`);
   }
+  let stage = 'input';
   try {
-    const result = await binding.input(original)
+    const image = binding.input(original);
+    stage = 'output';
+    const result = await image
       .output({ format: 'image/webp', quality: 100 })
+    stage = 'response';
     const output = await result.response();
-    if (!output?.ok) throw new Error('Image transform returned a non-success response.');
+    if (!output?.ok) throw new Error(`Image transform returned HTTP ${output?.status ?? 'unknown'}.`);
+    stage = 'read_output';
     const candidate = Buffer.from(await output.arrayBuffer());
+    stage = 'validate_output';
     if (!candidate.length || detectImageMime(candidate.subarray(0, 32)) !== 'image/webp') {
       throw new Error('Image conversion did not return WebP bytes.');
     }
+    stage = 'validate_size';
     if (candidate.length > 25 * 1024 * 1024) {
       throw new PayloadTooLargeError('The converted WebP image exceeds the 25 MiB storage limit.');
     }
     return { buffer: candidate, contentType: 'image/webp', format: 'webp', compressed: true, originalBytes: original.length, processingStatus: 'lossless_webp' };
   } catch (error) {
+    const errorMessage = String(error?.message || '').replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 240);
+    logger.error('media.webp_conversion_failed', {
+      request_id: requestId,
+      source_mime: normalizedMime,
+      source_bytes: original.length,
+      source_width: sourceDimensions?.width ?? null,
+      source_height: sourceDimensions?.height ?? null,
+      stage,
+      error_name: error?.constructor?.name || 'Error',
+      error_message: errorMessage,
+    });
     throw new BadRequestError('Image could not be converted to WebP, so it was not stored. Try a supported image.');
   }
 }
@@ -243,13 +270,17 @@ export class R2MediaStorage {
     }
     const mediaPath = key.replace(/^(production|testing)\//, '');
     const allowedPrefixes = isAdmin
-      ? ['drhair/images/admin/general/', 'drhair/images/admin/content/', 'drhair/images/admin/product/']
+      ? [
+        ...['production', 'testing'].flatMap((env) => ['general', 'content', 'products'].map((category) => `public/${env}/${category}/`)),
+        'drhair/images/admin/general/', 'drhair/images/admin/content/', 'drhair/images/admin/product/',
+      ]
       : [
+        ...['production', 'testing'].flatMap((env) => ['general', 'profiles'].map((category) => `users/${String(ownerId)}/${env}/${category}/`)),
         `drhair/images/user-${Number(ownerId)}/general/`,
         `drhair/images/user-${Number(ownerId)}/profile/`,
         `drhair/images/profiles/user-${Number(ownerId)}.`,
       ];
-    if (!allowedPrefixes.some((prefix) => mediaPath.startsWith(prefix))) throw new BadRequestError('Only your unattached media can be deleted here.');
+    if (!allowedPrefixes.some((prefix) => key.startsWith(prefix) || mediaPath.startsWith(prefix))) throw new BadRequestError('Only your unattached media can be deleted here.');
     const buckets = getBucketsForKey(key);
     if (buckets.length === 0) throw new Error(isAdmin ? 'R2_MEDIA_BUCKET is not configured.' : 'R2_MEDIA_BUCKET is not configured.');
     let bucket = null;
@@ -260,7 +291,8 @@ export class R2MediaStorage {
     }
     if (!asset) throw new NotFoundError('Uploaded media was not found.');
     if (!isAdmin && (asset.customMetadata?.ownerId !== String(ownerId)
-      || !['general', 'profile'].includes(asset.customMetadata?.purpose))) {
+      || !['general', 'profile'].includes(asset.customMetadata?.purpose)
+      || (key.startsWith('users/') && asset.customMetadata?.visibility !== 'private'))) {
       throw new BadRequestError('Only your unattached media can be deleted here.');
     }
     await bucket.delete(key);
@@ -278,12 +310,14 @@ export class R2MediaStorage {
     if (isAdmin && patientPurpose && !subjectId) return callback(new BadRequestError('A target patient is required for clinical media upload.'));
     const mediaOwnerId = isAdmin && patientPurpose ? subjectId : req.user?.id == null ? null : String(req.user.id);
     const mediaIsAdmin = isAdmin && !patientPurpose;
+    if (!mediaIsAdmin && !['general', 'profile', 'assessment', 'progress'].includes(purpose)) {
+      return callback(new BadRequestError('Patient media purpose must be general, profile, assessment, or progress.'));
+    }
     const bucket = getUploadBucket({ isAdmin: mediaIsAdmin });
     if (!bucket) return callback(new Error('R2_MEDIA_BUCKET is not configured.'));
     if (!mediaIsAdmin && !mediaOwnerId) return callback(new BadRequestError('A patient ID is required for this media upload.'));
-    const owner = mediaIsAdmin ? 'admin' : `user-${Number(mediaOwnerId)}`;
     const assetId = randomUUID();
-    const visibility = ['assessment', 'progress'].includes(purpose) ? 'private' : 'public';
+    const visibility = mediaIsAdmin ? 'public' : 'private';
     const maxBytes = config.upload.maxFileSize;
     const imageBinding = getImageOptimizationBinding();
     const inputChunks = [];
@@ -334,8 +368,27 @@ export class R2MediaStorage {
         }
         if (bytes === 0) throw new BadRequestError('The uploaded image is empty.');
 
-        const stored = await optimizeImageForStorage(original, detectedMime, imageBinding);
-        const sourceKey = environmentScopedMediaKey(`drhair/images/${owner}/${purpose}/${assetId}.webp`);
+        const stored = await queueImageConversionForRequest(req, () => optimizeImageForStorage(
+          original,
+          detectedMime,
+          imageBinding,
+          { requestId: req.id || null, sourceDimensions: dimensions },
+        ));
+        const environment = getMediaEnvironment();
+        const sourceKey = mediaIsAdmin
+          ? publicMediaKey({
+            environment,
+            category: ({ product: 'products', content: 'content', general: 'general' })[purpose],
+            assetId,
+            extension: 'webp',
+          })
+          : userMediaKey({
+            userId: mediaOwnerId,
+            environment,
+            category: ({ profile: 'profiles', assessment: 'assessments', progress: 'progress', general: 'general' })[purpose],
+            assetId,
+            extension: 'webp',
+          });
         const storedBytes = stored.buffer.length;
         const processingStatus = stored.processingStatus;
         const checksum = createHash('sha256').update(stored.buffer).digest('hex');

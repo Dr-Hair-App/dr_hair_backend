@@ -155,14 +155,20 @@ export class SubmitHairTestUseCase {
     const resolveOwnedPhoto = async (value, field) => {
       const val = String(value || '').trim();
       let publicId = val;
-      if (val.startsWith('http://') || val.startsWith('https://')) {
+      const marker = '/api/v1/media/assets/';
+      if (val.startsWith(marker)) {
+        try {
+          publicId = val.slice(marker.length).split('/').map(decodeURIComponent).join('/');
+        } catch {
+          throw new BadRequestError(`${field} contains an invalid media key.`);
+        }
+      } else if (val.startsWith('http://') || val.startsWith('https://')) {
         let parsedUrl;
         try {
           parsedUrl = new URL(val);
         } catch {
           throw new BadRequestError(`${field} must be a valid uploaded image URL.`);
         }
-        const marker = '/api/v1/media/assets/';
         const index = parsedUrl.pathname.indexOf(marker);
         if ((parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== 'localhost') || index < 0) {
           throw new BadRequestError(`${field} must point to an image uploaded through the Dr. Hair media API.`);

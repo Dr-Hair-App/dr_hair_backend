@@ -79,6 +79,28 @@ describe('Flutter hair assessment fields', () => {
     assert.equal(saved.scalp_photos[0].optimized_sha256, 'b'.repeat(64));
   });
 
+  it('accepts the stable canonical URL returned after per-photo verification', async () => {
+    let saved;
+    const id = assetId('9');
+    const useCase = new SubmitHairTestUseCase({
+      hairTestRepository: { create: async (data) => { saved = data; return { ...data, reference_no: 'HT-URL-0001' }; } },
+      imageStorage: {
+        async getAuthenticatedImage(publicId, options) {
+          assert.equal(publicId, id);
+          assert.equal(options.ownerUserId, '42');
+          return { public_id: publicId, type: 'authenticated', secure_url: 'https://api.test/signed', format: 'webp', bytes: 1200 };
+        },
+      },
+    });
+    await useCase.execute({
+      userId: '42',
+      formData: { full_name: 'Patient Name', photo_front_url: `/api/v1/media/assets/${id}` },
+    });
+    assert.equal(saved.scalp_photos.length, 1);
+    assert.equal(saved.scalp_photos[0].file_name, id);
+    assert.equal(saved.scalp_photos[0].format, 'webp');
+  });
+
   it('persists all five named scalp angles from one assessment request', async () => {
     let saved;
     const angles = ['front', 'top', 'left', 'right', 'back'];

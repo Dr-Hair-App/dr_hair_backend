@@ -1,12 +1,14 @@
 import { BadRequestError, ConflictError } from '../../../shared/errors/index.js';
 import { sendSuccess } from '../../../shared/utils/response.js';
 import { R2MediaStorage } from '../infrastructure/R2MediaStorage.js';
+import { R2MediaMigration } from '../infrastructure/R2MediaMigration.js';
 
 const mediaStorage = new R2MediaStorage();
 
 export class MediaController {
-  constructor({ mediaReferenceRepository }) {
+  constructor({ mediaReferenceRepository, r2MediaMigration = new R2MediaMigration() }) {
     this.mediaReferenceRepository = mediaReferenceRepository;
+    this.r2MediaMigration = r2MediaMigration;
   }
 
   remove = async (req, res, next) => {
@@ -31,4 +33,24 @@ export class MediaController {
   };
 
   serveAsset = (req, res, next) => mediaStorage.serveAsset(req, res, next);
+
+  migrateLayout = async (req, res, next) => {
+    try {
+      if (req.body?.confirmation !== 'MOVE_R2_MEDIA_TO_TWO_ROOTS') {
+        throw new BadRequestError('Explicit R2 layout migration confirmation is required.');
+      }
+      const mode = req.body?.mode || 'inventory';
+      const options = {
+        cursor: typeof req.body?.cursor === 'string' ? req.body.cursor : null,
+        ...(typeof req.body?.limit !== 'undefined' ? { limit: req.body.limit } : {}),
+      };
+      let result;
+      if (mode === 'inventory') result = await this.r2MediaMigration.inventoryPage(options);
+      else if (mode === 'migrate') result = await this.r2MediaMigration.migratePage(options);
+      else throw new BadRequestError('mode must be inventory or migrate.');
+      return sendSuccess(res, { data: result });
+    } catch (error) {
+      next(error);
+    }
+  };
 }
