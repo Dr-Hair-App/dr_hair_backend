@@ -25,7 +25,7 @@ test('scalp detection sends resized inference-only WebP copies for the target im
           },
           output(options) {
             assert.deepEqual(options, { format: 'image/webp', quality: 100 });
-            return Promise.resolve({ response: async () => { bindingCalls += 1; return responseFor(derivative); } });
+            return { response: async () => { bindingCalls += 1; return responseFor(derivative); } };
           },
         };
       },

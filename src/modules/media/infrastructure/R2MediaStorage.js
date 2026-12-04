@@ -110,28 +110,40 @@ export function hasSafeImageDimensions(mimeType, prefix, { maxPixels = 40_000_00
 
 const normalizedImageMime = (mime) => mime === 'image/jpg' ? 'image/jpeg' : mime;
 
-/** One backend-only image path. Lossless WebP is kept only when it is smaller;
- * no binding, unsupported input, transform error, or larger output preserves
- * the original bytes. Cloudflare Images accepts up to 20 MB per input. */
+/** R2 images are always stored as WebP. Cloudflare Images converts source
+ * pixels losslessly (quality 100); existing WebP objects need no conversion. */
 export async function optimizeImageForStorage(buffer, mimeType, binding = getImageOptimizationBinding(), { preserveSource = false } = {}) {
   const original = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
   const normalizedMime = normalizedImageMime(mimeType);
-  if (preserveSource || !binding || typeof binding.input !== 'function' || original.length === 0 || original.length > 20 * 1024 * 1024
-    || !['image/jpeg', 'image/png', 'image/webp', 'image/heic'].includes(normalizedMime)) {
-    return { buffer: original, contentType: normalizedMime, format: extFor(normalizedMime), compressed: false, originalBytes: original.length, processingStatus: 'original_preserved' };
+  if (preserveSource) throw new BadRequestError('Image source preservation is disabled; images must be converted to WebP before storage.');
+  if (normalizedMime === 'image/webp' && detectImageMime(original.subarray(0, 32)) === 'image/webp') {
+    return { buffer: original, contentType: 'image/webp', format: 'webp', compressed: false, originalBytes: original.length, processingStatus: 'webp_ready' };
+  }
+  if (!original.length) throw new BadRequestError('The uploaded image is empty.');
+  if (original.length > 20 * 1024 * 1024) {
+    throw new PayloadTooLargeError('Images above 20 MiB must be converted to WebP on the device before upload. The 25 MiB upload limit still applies to WebP files.');
+  }
+  if (!binding || typeof binding.input !== 'function') {
+    throw new BadRequestError('Image conversion is unavailable. No image was stored; configure the Cloudflare Images binding and retry.');
+  }
+  if (!['image/jpeg', 'image/png', 'image/gif', 'image/avif', 'image/heic', 'image/heif'].includes(normalizedMime)) {
+    throw new BadRequestError(`Unsupported image type for WebP conversion: ${normalizedMime}.`);
   }
   try {
-    const output = await binding.input(original)
+    const result = await binding.input(original)
       .output({ format: 'image/webp', quality: 100 })
-      .then((result) => result.response());
+    const output = await result.response();
     if (!output?.ok) throw new Error('Image transform returned a non-success response.');
     const candidate = Buffer.from(await output.arrayBuffer());
-    if (!candidate.length || candidate.length >= original.length || detectImageMime(candidate.subarray(0, 32)) !== 'image/webp') {
-      return { buffer: original, contentType: normalizedMime, format: extFor(normalizedMime), compressed: false, originalBytes: original.length, processingStatus: 'original_preserved' };
+    if (!candidate.length || detectImageMime(candidate.subarray(0, 32)) !== 'image/webp') {
+      throw new Error('Image conversion did not return WebP bytes.');
+    }
+    if (candidate.length > 25 * 1024 * 1024) {
+      throw new PayloadTooLargeError('The converted WebP image exceeds the 25 MiB storage limit.');
     }
     return { buffer: candidate, contentType: 'image/webp', format: 'webp', compressed: true, originalBytes: original.length, processingStatus: 'lossless_webp' };
-  } catch {
-    return { buffer: original, contentType: normalizedMime, format: extFor(normalizedMime), compressed: false, originalBytes: original.length, processingStatus: 'original_preserved' };
+  } catch (error) {
+    throw new BadRequestError('Image could not be converted to WebP, so it was not stored. Try a supported image.');
   }
 }
 
@@ -164,10 +176,10 @@ export async function optimizeImageForInference(
         ]
       : [{ width: 2048, quality: 100 }];
     for (const variant of variants) {
-      const output = await binding.input(original)
+      const result = await binding.input(original)
         .transform({ width: variant.width, height: variant.width, fit: 'scale-down' })
-        .output({ format: 'image/webp', quality: variant.quality })
-        .then((result) => result.response());
+        .output({ format: 'image/webp', quality: variant.quality });
+      const output = await result.response();
       if (!output?.ok) continue;
       const candidate = Buffer.from(await output.arrayBuffer());
       if (!candidate.length || candidate.length >= original.length ||
@@ -271,28 +283,12 @@ export class R2MediaStorage {
     if (!mediaIsAdmin && !mediaOwnerId) return callback(new BadRequestError('A patient ID is required for this media upload.'));
     const owner = mediaIsAdmin ? 'admin' : `user-${Number(mediaOwnerId)}`;
     const assetId = randomUUID();
-    const sourceKey = environmentScopedMediaKey(`drhair/images/${owner}/${purpose}/${assetId}.${extFor(file.mimetype)}`);
-    let keyBase = sourceKey;
-    let contentType = normalizedImageMime(file.mimetype);
     const visibility = ['assessment', 'progress'].includes(purpose) ? 'private' : 'public';
     const maxBytes = config.upload.maxFileSize;
-    const partSize = 5 * 1024 * 1024;
-    const chunks = [];
-    const optimizationChunks = [];
     const imageBinding = getImageOptimizationBinding();
-    let canOptimize = Boolean(imageBinding) && !['assessment', 'progress'].includes(purpose);
-    const uploadedParts = [];
-    const hash = createHash('sha256');
-    const prefixChunks = [];
-    let prefixBytes = 0;
+    const inputChunks = [];
     let bytes = 0;
-    let currentPartBytes = 0;
-    let multipartUpload = null;
-    let partNumber = 1;
     let completed = false;
-    let storedBytes = bytes;
-    let storedCompressed = false;
-    let processingStatus = 'source_preserved';
     const finish = (error, info) => {
       if (completed) return;
       completed = true;
@@ -303,56 +299,16 @@ export class R2MediaStorage {
       try {
         for await (const chunk of file.stream) {
           bytes += chunk.length;
-          if (canOptimize) {
-            if (bytes <= 20 * 1024 * 1024) optimizationChunks.push(Buffer.from(chunk));
-            else { optimizationChunks.length = 0; canOptimize = false; }
-          }
           req._drHairUploadedFileBytes = (req._drHairUploadedFileBytes || 0) + chunk.length;
           if (req._drHairUploadedFileBytes > config.upload.maxRequestSize) {
             throw new PayloadTooLargeError('The complete upload must be smaller than 90 MiB. Reduce the number or size of photos and try again.');
           }
           if (bytes > maxBytes) throw new PayloadTooLargeError('Media file exceeds the configured upload size limit.');
-          hash.update(chunk);
-          if (prefixBytes < 2 * 1024 * 1024) {
-            const takeBytes = Math.min(chunk.length, 2 * 1024 * 1024 - prefixBytes);
-            const prefixChunk = Buffer.from(chunk.subarray(0, takeBytes));
-            prefixChunks.push(prefixChunk);
-            prefixBytes += prefixChunk.length;
-          }
-
-          let offset = 0;
-          while (offset < chunk.length) {
-            const take = Math.min(partSize - currentPartBytes, chunk.length - offset);
-            chunks.push(Buffer.from(chunk.subarray(offset, offset + take)));
-            currentPartBytes += take;
-            offset += take;
-
-            if (currentPartBytes === partSize) {
-              if (!multipartUpload) {
-                multipartUpload = await bucket.createMultipartUpload(keyBase, {
-                  httpMetadata: {
-                    contentType,
-                    cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
-                  },
-                  customMetadata: {
-                    assetId,
-                    purpose,
-                    ownerId: String(mediaOwnerId || ''),
-                    resourceType,
-                    visibility,
-                    processingStatus: 'uploading_source',
-                  },
-                });
-              }
-              const part = await multipartUpload.uploadPart(partNumber++, Buffer.concat(chunks, currentPartBytes));
-              uploadedParts.push(part);
-              chunks.length = 0;
-              currentPartBytes = 0;
-            }
-          }
+          inputChunks.push(Buffer.from(chunk));
         }
         if (file.stream.truncated) throw new PayloadTooLargeError('Media file exceeds the configured upload size limit.');
-        const prefix = Buffer.concat(prefixChunks, prefixBytes);
+        const original = Buffer.concat(inputChunks, bytes);
+        const prefix = original.subarray(0, Math.min(original.length, 2 * 1024 * 1024));
         const detectedMime = detectImageMime(prefix);
         if (!detectedMime) {
           throw new BadRequestError('The image file contents do not match the selected file type.');
@@ -368,7 +324,6 @@ export class R2MediaStorage {
         if (!isCompatibleMime(detectedMime, clientMime)) {
           throw new BadRequestError('The image file contents do not match the selected file type.');
         }
-        contentType = detectedMime;
         const dimensions = readImageDimensions(detectedMime, prefix);
         const isHairAssessmentOriginal = req.route?.path === '/submit_form' &&
           /^photo_(front|top|left|right|back)$/.test(file.fieldname || '');
@@ -379,69 +334,22 @@ export class R2MediaStorage {
         }
         if (bytes === 0) throw new BadRequestError('The uploaded image is empty.');
 
-        const finalPart = Buffer.concat(chunks, currentPartBytes);
-        const checksum = hash.digest('hex');
-        const stored = canOptimize
-          ? await optimizeImageForStorage(Buffer.concat(optimizationChunks, bytes), contentType, imageBinding)
-          : { buffer: null, contentType, compressed: false, originalBytes: bytes, processingStatus: 'original_preserved' };
-        const derivativeKey = stored.compressed ? keyBase.replace(/(\.[^.]+)$/, '.lossless.webp') : null;
-        storedBytes = stored.compressed ? stored.buffer.length : bytes;
-        storedCompressed = stored.compressed;
-        processingStatus = stored.compressed ? 'lossless_derivative_ready' : 'source_preserved';
-
-        if (multipartUpload) {
-          if (finalPart.length > 0) uploadedParts.push(await multipartUpload.uploadPart(partNumber, finalPart));
-          await multipartUpload.complete(uploadedParts);
-        } else {
-          await bucket.put(sourceKey, finalPart, {
-            httpMetadata: {
-              contentType,
-              cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
-            },
-            customMetadata: {
-              assetId,
-              purpose,
-              ownerId: String(mediaOwnerId || ''),
-              resourceType,
-              visibility,
-              originalBytes: String(bytes),
-              sha256: checksum,
-              processingStatus,
-              compressed: String(stored.compressed),
-              ...(derivativeKey ? { derivativeKey } : {}),
-            },
-          });
-        }
-        if (derivativeKey) {
-          try {
-            await bucket.put(derivativeKey, stored.buffer, {
-              httpMetadata: {
-                contentType: stored.contentType,
-                cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
-              },
-              customMetadata: {
-                assetId,
-                purpose,
-                ownerId: String(mediaOwnerId || ''),
-                resourceType,
-                visibility,
-                variant: 'lossless-webp',
-                sourceKey,
-                sourceSha256: checksum,
-                originalBytes: String(bytes),
-                compressedBytes: String(stored.buffer.length),
-                processingStatus: 'lossless_derivative_ready',
-              },
-            });
-          } catch {
-            storedCompressed = false;
-            storedBytes = bytes;
-            processingStatus = 'source_preserved_derivative_failed';
-          }
-        }
-        const derivativeSha256 = storedCompressed
-          ? createHash('sha256').update(stored.buffer).digest('hex')
-          : null;
+        const stored = await optimizeImageForStorage(original, detectedMime, imageBinding);
+        const sourceKey = environmentScopedMediaKey(`drhair/images/${owner}/${purpose}/${assetId}.webp`);
+        const storedBytes = stored.buffer.length;
+        const processingStatus = stored.processingStatus;
+        const checksum = createHash('sha256').update(stored.buffer).digest('hex');
+        await bucket.put(sourceKey, stored.buffer, {
+          httpMetadata: {
+            contentType: 'image/webp',
+            cacheControl: visibility === 'private' ? 'private, no-store' : 'public, max-age=86400',
+          },
+          customMetadata: {
+            assetId, purpose, ownerId: String(mediaOwnerId || ''), resourceType, visibility,
+            originalBytes: String(bytes), storedBytes: String(storedBytes), sha256: checksum,
+            sourceMime: detectedMime, processingStatus,
+          },
+        });
         const actorId = req.user?.id == null ? null : String(req.user.id);
         const ownerUserId = mediaIsAdmin ? null : mediaOwnerId;
         const subjectUserId = subjectId || ownerUserId;
@@ -461,50 +369,48 @@ export class R2MediaStorage {
             uploadedByRole: isAdmin ? req.user?.role : 'patient',
             bucketKind,
             sourceKey,
-            derivativeKey: storedCompressed ? derivativeKey : null,
+            derivativeKey: null,
             purpose,
             visibility,
-            sourceMime: contentType,
-            sourceBytes: bytes,
+            sourceMime: 'image/webp',
+            sourceBytes: storedBytes,
             sourceSha256: checksum,
-            derivativeMime: storedCompressed ? stored.contentType : null,
-            derivativeBytes: storedCompressed ? stored.buffer.length : null,
-            derivativeSha256,
+            derivativeMime: null,
+            derivativeBytes: null,
+            derivativeSha256: null,
             processingStatus,
             idempotencyKey,
           });
         } catch (error) {
           await bucket.delete(sourceKey).catch(() => null);
-          if (derivativeKey) await bucket.delete(derivativeKey).catch(() => null);
           throw error;
         }
         finish(null, {
           assetId,
           key: sourceKey,
           sourceKey,
-          derivativeKey: storedCompressed ? derivativeKey : null,
+          derivativeKey: null,
           publicId: assetId,
-          secureUrl: this.createAssetUrl(assetId, { visibility, format: storedCompressed ? 'webp' : extFor(contentType) }),
-          deliveryUrl: this.createAssetUrl(assetId, { visibility, format: storedCompressed ? 'webp' : extFor(contentType) }),
+          secureUrl: this.createAssetUrl(assetId, { visibility, format: 'webp' }),
+          deliveryUrl: this.createAssetUrl(assetId, { visibility, format: 'webp' }),
           storageUrl: assetId,
           purpose,
           deliveryType: visibility,
           resourceType,
-          format: extFor(contentType),
-          deliveryFormat: storedCompressed ? 'webp' : extFor(contentType),
-          mimetype: contentType,
+          format: 'webp',
+          deliveryFormat: 'webp',
+          mimetype: 'image/webp',
           originalName: String(file.originalname || 'upload').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
           bytes,
           storedBytes,
           originalBytes: bytes,
-          compressed: storedCompressed,
+          compressed: detectedMime !== 'image/webp',
           sha256: checksum,
           width: dimensions?.width ?? null,
           height: dimensions?.height ?? null,
           processingStatus,
         });
       } catch (error) {
-        if (multipartUpload) await multipartUpload.abort().catch(() => null);
         finish(error);
       }
     })();

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestError } from '../../../shared/errors/index.js';
-import { environmentScopedMediaKey, getMediaBucket, getBucketsForKey } from '../../../shared/storage/runtime.js';
-import { compressLosslessly, createPrivateDownloadUrl } from '../../media/infrastructure/R2MediaStorage.js';
+import { environmentScopedMediaKey, getImageOptimizationBinding, getMediaBucket, getBucketsForKey } from '../../../shared/storage/runtime.js';
+import { compressLosslessly, createPrivateDownloadUrl, optimizeImageForStorage } from '../../media/infrastructure/R2MediaStorage.js';
 import { MediaAssetRepository } from '../../media/infrastructure/MediaAssetRepository.js';
 import { clinicalReportFormat, validateReportSignature } from './R2ClinicalReportUploadStorage.js';
 
@@ -28,7 +28,6 @@ export async function uploadClinicalReport(file, userId, { compress = true } = {
   const bucket = getMediaBucket();
   if (!bucket) throw new Error('R2_MEDIA_BUCKET is not configured.');
   // Losslessly compress text, PDF, and Office documents when gzip yields a smaller payload.
-  // Images and already-compressed formats are preserved byte-for-byte.
   const isCompressible = typeof file.mimetype === 'string' && (
     file.mimetype === 'text/plain' ||
     file.mimetype === 'application/pdf' ||
@@ -36,20 +35,28 @@ export async function uploadClinicalReport(file, userId, { compress = true } = {
     file.mimetype === 'application/msword' ||
     file.mimetype === 'application/vnd.ms-excel'
   );
-  const stored = await compressLosslessly(file.buffer, compress && isCompressible);
+  const isImage = file.mimetype.startsWith('image/');
+  const image = isImage
+    ? await optimizeImageForStorage(file.buffer, file.mimetype, getImageOptimizationBinding())
+    : null;
+  const stored = image || await compressLosslessly(file.buffer, compress && isCompressible);
   const id = file.id || randomUUID();
-  const key = environmentScopedMediaKey(`drhair/private-reports/user-${Number(userId)}/${id}.${format}`);
-  const derivativeKey = stored.compressed ? `${key}.lossless.gz` : null;
-  const checksum = createHash('sha256').update(file.buffer).digest('hex');
-  await bucket.put(key, file.buffer, {
-    httpMetadata: { contentType: file.mimetype, cacheControl: 'private, no-store' },
+  const storedFormat = image ? 'webp' : format;
+  const storedMime = image ? 'image/webp' : file.mimetype;
+  const key = environmentScopedMediaKey(`drhair/private-reports/user-${Number(userId)}/${id}.${storedFormat}`);
+  const derivativeKey = !image && stored.compressed ? `${key}.lossless.gz` : null;
+  const checksum = createHash('sha256').update(stored.buffer).digest('hex');
+  await bucket.put(key, stored.buffer, {
+    httpMetadata: { contentType: storedMime, cacheControl: 'private, no-store' },
     customMetadata: {
       purpose: 'clinical-report',
       ownerId: String(userId),
       visibility: 'private',
       assetId: id,
-      compression: 'none',
+      compression: image ? 'lossless-webp' : 'none',
       originalBytes: String(stored.originalBytes),
+      storedBytes: String(stored.buffer.length),
+      ...(image ? { sourceMime: file.mimetype, processingStatus: image.processingStatus } : {}),
       scanningStatus: 'not_scanned',
     },
   });
@@ -60,10 +67,10 @@ export async function uploadClinicalReport(file, userId, { compress = true } = {
   await new MediaAssetRepository().create({
     assetId: id, ownerUserId: String(userId), subjectUserId: String(userId), uploadedByRole: 'admin',
     bucketKind: 'user', sourceKey: key, derivativeKey, purpose: 'clinical-report', visibility: 'private',
-    sourceMime: file.mimetype, sourceBytes: file.buffer.length, sourceSha256: checksum,
+    sourceMime: storedMime, sourceBytes: stored.buffer.length, sourceSha256: createHash('sha256').update(stored.buffer).digest('hex'),
     derivativeMime: derivativeKey ? file.mimetype : null, derivativeBytes: derivativeKey ? stored.buffer.length : null,
     derivativeSha256: derivativeKey ? createHash('sha256').update(stored.buffer).digest('hex') : null,
-    processingStatus: derivativeKey ? 'reversible_gzip_derivative_ready' : 'source_preserved',
+    processingStatus: image?.processingStatus || (derivativeKey ? 'reversible_gzip_derivative_ready' : 'source_preserved'),
   });
   return {
     id,

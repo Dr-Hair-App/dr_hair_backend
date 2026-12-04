@@ -15,6 +15,8 @@ const pngHeader = (width, height) => {
   bytes.writeUInt32BE(height, 20);
   return bytes;
 };
+const testWebP = Buffer.from('RIFF0000WEBPtest-image');
+const imagesBinding = { input() { return { output: () => ({ response: async () => new Response(testWebP) }) }; } };
 
 const uploadThroughStorage = ({ path, fieldname, width, height }) => new Promise((resolve, reject) => {
   new R2MediaStorage()._handleFile({
@@ -32,7 +34,7 @@ const uploadThroughStorage = ({ path, fieldname, width, height }) => new Promise
 
 test('assessment originals up to 100MP are accepted only on the multipart assessment route', async () => {
   const objects = new Map();
-  setStorageBindings({ R2_MEDIA_BUCKET: {
+  setStorageBindings({ IMAGES: imagesBinding, R2_MEDIA_BUCKET: {
     async put(key, value, options) { objects.set(key, { value, options }); },
   } });
   try {
@@ -50,7 +52,7 @@ test('assessment originals up to 100MP are accepted only on the multipart assess
 
 test('48MP images remain rejected on general media uploads and assessment originals stay bounded at 100MP', async () => {
   let stored = false;
-  setStorageBindings({ R2_MEDIA_BUCKET: { async put() { stored = true; } } });
+  setStorageBindings({ IMAGES: imagesBinding, R2_MEDIA_BUCKET: { async put() { stored = true; } } });
   try {
     await assert.rejects(
       uploadThroughStorage({ path: '/upload', fieldname: 'files', width: 8000, height: 6000 }),
@@ -83,7 +85,7 @@ test('assessment rejects a high-resolution original without a smaller validated 
     userId: '42',
     formData: { full_name: 'Patient' },
     files: {
-      photo_front: [{ assetId: '00000000-0000-4000-8000-000000000042', publicId: '00000000-0000-4000-8000-000000000042', key: 'testing/drhair/images/user-42/assessment/front.png', width: 8000, height: 6000 }],
+      photo_front: [{ assetId: '00000000-0000-4000-8000-000000000042', publicId: '00000000-0000-4000-8000-000000000042', key: 'testing/drhair/images/user-42/assessment/front.webp', width: 8000, height: 6000 }],
     },
   }), BadRequestError);
   assert.equal(persisted, false);
@@ -122,7 +124,7 @@ test('assessment accepts a high-resolution original paired with a smaller optimi
 
 test('assessment accepts smartphone images even when dimensions are unverified in header', async () => {
   const objects = new Map();
-  setStorageBindings({ R2_MEDIA_BUCKET: {
+  setStorageBindings({ IMAGES: imagesBinding, R2_MEDIA_BUCKET: {
     async put(key, value, options) { objects.set(key, { value, options }); },
   } });
   try {
@@ -147,7 +149,7 @@ test('assessment accepts smartphone images even when dimensions are unverified i
       }, (error, res) => error ? reject(error) : resolve(res));
     });
     assert.ok(file);
-    assert.equal(file.mimetype, 'image/jpeg');
+    assert.equal(file.mimetype, 'image/webp');
   } finally {
     clearStorageBindings();
   }

@@ -48,6 +48,7 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
     async head(key) { return objects.has(key) ? { customMetadata: objects.get(key).options.customMetadata } : null; },
   });
   setStorageBindings({
+    IMAGES: { input() { return { output: () => ({ response: async () => new Response(Buffer.from('RIFF0000WEBPconverted')) }) }; } },
     R2_MEDIA_BUCKET: makeBucket(objects),
   });
 
@@ -73,7 +74,7 @@ test('admin product multipart API creates, replaces, removes, and deletes R2 ima
       const product = body.data;
       assert.equal(product.name, 'Multipart Product Test');
       assert.equal(product.media.length, 1);
-      assert.equal(product.media[0].mime_type, 'image/png');
+      assert.equal(product.media[0].mime_type, 'image/webp');
       assert.match(product.media[0].public_id, /^[a-f\d-]{36}$/i);
       assert.equal(product.media[0].altText, 'Front label');
       assert.equal(product.images[0], product.media[0].url);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import { R2ClinicalReportUploadStorage } from '../src/modules/admin/infrastructure/R2ClinicalReportUploadStorage.js';
+import { uploadClinicalReport } from '../src/modules/admin/infrastructure/ClinicalReportStorage.js';
 import { setStorageBindings, clearStorageBindings } from '../src/shared/storage/runtime.js';
 
 const OLE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
@@ -36,6 +37,26 @@ const isobmffImage = (brand) => {
 };
 const AVIF = isobmffImage('avif');
 const HEIC = isobmffImage('heic');
+
+test('buffer-based clinical report images are converted before the R2 write', async () => {
+  const stored = new Map();
+  const bucket = {
+    async put(key, value, options) { stored.set(key, { value: Buffer.from(value), options }); },
+  };
+  setStorageBindings({
+    IMAGES: { input() { return { output: () => ({ response: async () => new Response(WEBP) }) }; } },
+    R2_MEDIA_BUCKET: bucket,
+  });
+  try {
+    const result = await uploadClinicalReport({ buffer: PNG, mimetype: 'image/png' }, '42');
+    assert.match(result.storage_key, /\.webp$/);
+    assert.equal(stored.size, 1);
+    assert.deepEqual(stored.get(result.storage_key).value, WEBP);
+    assert.equal(stored.get(result.storage_key).options.httpMetadata.contentType, 'image/webp');
+  } finally {
+    clearStorageBindings();
+  }
+});
 
 const zipEntry = (name, data = Buffer.alloc(0)) => {
   const filename = Buffer.from(name);
@@ -99,9 +120,11 @@ const fixtures = [
   ['image/heic', HEIC],
 ];
 
-test('clinical report R2 upload streams supported document and image formats privately', async () => {
+test('clinical report R2 upload preserves documents and stores image reports as WebP', async () => {
   const stored = [];
-  setStorageBindings({ R2_MEDIA_BUCKET: {
+  setStorageBindings({
+    IMAGES: { input() { return { output: () => ({ response: async () => new Response(WEBP) }) }; } },
+    R2_MEDIA_BUCKET: {
     async put(key, value, options) { stored.push({ key, value: Buffer.from(value), options }); },
   } });
   try {
@@ -117,9 +140,16 @@ test('clinical report R2 upload streams supported document and image formats pri
       assert.equal(file.bytes, bytes.length);
       const source = stored.find((item) => item.key === file.key);
       const derivative = file.derivativeKey ? stored.find((item) => item.key === file.derivativeKey) : null;
-      assert.equal(file.storedBytes, derivative?.value.length ?? bytes.length);
-      assert.equal(file.compressed, Boolean(derivative));
-      assert.deepEqual(source.value, bytes, 'the original report remains byte-identical in R2');
+      const imageFile = mimetype.startsWith('image/');
+      if (imageFile) assert.equal(file.format, 'webp');
+      assert.equal(file.storedBytes, derivative?.value.length ?? (imageFile ? WEBP.length : bytes.length));
+      assert.equal(file.compressed, imageFile ? mimetype !== 'image/webp' : Boolean(derivative));
+      if (imageFile) {
+        assert.deepEqual(source.value, WEBP, 'image reports are transcoded before R2 storage');
+        assert.equal(source.options.httpMetadata.contentType, 'image/webp');
+      } else {
+        assert.deepEqual(source.value, bytes, 'documents remain byte-identical in R2');
+      }
       if (derivative) assert.deepEqual(gunzipSync(derivative.value), bytes);
       assert.match(file.public_id, /^[a-f0-9-]{36}$/);
       assert.equal(file.scanningStatus, 'not_scanned');
@@ -135,7 +165,7 @@ test('clinical report R2 upload streams supported document and image formats pri
 
 test('clinical report R2 upload resolves patient codes before choosing the private owner path', async () => {
   const stored = [];
-  setStorageBindings({ R2_MEDIA_BUCKET: {
+  setStorageBindings({ IMAGES: { input() { return { output: () => ({ response: async () => new Response(WEBP) }) }; } }, R2_MEDIA_BUCKET: {
     async put(key, value, options) { stored.push({ key, options }); },
   } });
   try {

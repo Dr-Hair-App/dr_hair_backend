@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestError, PayloadTooLargeError } from '../../../shared/errors/index.js';
 import { config } from '../../../config/env.js';
-import { environmentScopedMediaKey, getMediaBucket } from '../../../shared/storage/runtime.js';
+import { environmentScopedMediaKey, getImageOptimizationBinding, getMediaBucket } from '../../../shared/storage/runtime.js';
 import { resolvePatientId } from '../../../shared/utils/patient-code.js';
-import { compressLosslessly, detectImageMime, hasSafeImageDimensions } from '../../media/infrastructure/R2MediaStorage.js';
+import { compressLosslessly, detectImageMime, hasSafeImageDimensions, optimizeImageForStorage } from '../../media/infrastructure/R2MediaStorage.js';
 import { MediaAssetRepository } from '../../media/infrastructure/MediaAssetRepository.js';
 
 const reportFormats = new Map([
@@ -96,7 +96,7 @@ export class R2ClinicalReportUploadStorage {
     if (!format) return callback(new BadRequestError('Upload a supported PDF, Office document, text file, or image report.'));
 
     const id = randomUUID();
-    const key = environmentScopedMediaKey(`drhair/private-reports/user-${ownerId}/${id}.${format}`);
+    let key = environmentScopedMediaKey(`drhair/private-reports/user-${ownerId}/${id}.${format}`);
     const limit = config.upload.maxFileSize;
     const partSize = 5 * 1024 * 1024;
     const maxCompressionCandidateSize = 8 * 1024 * 1024;
@@ -114,6 +114,8 @@ export class R2ClinicalReportUploadStorage {
     let tail = Buffer.alloc(0);
     const bufferedChunks = [];
     const compressionChunks = [];
+    const imageChunks = [];
+    const isImage = file.mimetype.startsWith('image/');
     const parts = [];
     const hash = createHash('sha256');
     const textDecoder = file.mimetype === 'text/plain' ? new TextDecoder('utf-8', { fatal: true }) : null;
@@ -176,6 +178,10 @@ export class R2ClinicalReportUploadStorage {
           if (Buffer.concat(prefixChunks).length < 65536) {
             prefixChunks.push(Buffer.from(chunk.subarray(0, 65536)));
           }
+          if (isImage) {
+            imageChunks.push(Buffer.from(chunk));
+            continue;
+          }
           if (textDecoder) {
             try { textDecoder.decode(chunk, { stream: true }); } catch { textIsValid = false; }
           }
@@ -193,15 +199,38 @@ export class R2ClinicalReportUploadStorage {
         }
         const prefix = Buffer.concat(prefixChunks);
         if (!size || !validateReportSignature(file.mimetype, prefix, textIsValid, tail, size)) {
-          throw new BadRequestError('The report file contents do not match the selected document or image format.');
+          throw new BadRequestError(`The report file contents do not match the selected ${file.mimetype} format.`);
         }
 
-        const checksum = hash.digest('hex');
+        let checksum = hash.digest('hex');
         let storedBytes = size;
         let compressed = false;
         let derivativeKey = null;
         let derivativeSha256 = null;
-        if (compressionCandidate && !rawUploadStarted) {
+        let storedMime = file.mimetype;
+        let storedFormat = format;
+        let imageProcessingStatus = null;
+        if (isImage) {
+          const original = Buffer.concat(imageChunks, size);
+          const optimized = await optimizeImageForStorage(original, file.mimetype, getImageOptimizationBinding());
+          storedMime = 'image/webp';
+          storedFormat = 'webp';
+          storedBytes = optimized.buffer.length;
+          imageProcessingStatus = optimized.processingStatus;
+          key = environmentScopedMediaKey(`drhair/private-reports/user-${ownerId}/${id}.webp`);
+          const storedChecksum = createHash('sha256').update(optimized.buffer).digest('hex');
+          await bucket.put(key, optimized.buffer, {
+            httpMetadata: { contentType: storedMime, cacheControl: 'private, no-store' },
+            customMetadata: {
+              purpose: 'clinical-report', ownerId, visibility: 'private',
+              originalBytes: String(size), storedBytes: String(storedBytes), sha256: storedChecksum,
+              scanningStatus: 'not_scanned', assetId: id, sourceMime: file.mimetype,
+              processingStatus: imageProcessingStatus,
+            },
+          });
+          checksum = storedChecksum;
+          compressed = file.mimetype !== 'image/webp';
+        } else if (compressionCandidate && !rawUploadStarted) {
           const original = Buffer.concat(compressionChunks, size);
           const stored = await compressLosslessly(original, true);
           storedBytes = stored.buffer.length;
@@ -248,11 +277,11 @@ export class R2ClinicalReportUploadStorage {
             uploadedByUserId: req.user?.id == null ? null : String(req.user.id),
             uploadedByRole: req.user?.role || 'admin', bucketKind: 'user',
             sourceKey: key, derivativeKey, purpose: 'clinical-report', visibility: 'private',
-            sourceMime: file.mimetype, sourceBytes: size, sourceSha256: checksum,
+            sourceMime: storedMime, sourceBytes: storedBytes, sourceSha256: checksum,
             derivativeMime: derivativeKey ? file.mimetype : null,
             derivativeBytes: derivativeKey ? storedBytes : null,
             derivativeSha256,
-            processingStatus: derivativeKey ? 'reversible_gzip_derivative_ready' : 'source_preserved',
+            processingStatus: imageProcessingStatus || (derivativeKey ? 'reversible_gzip_derivative_ready' : 'source_preserved'),
           });
         } catch (error) {
           await bucket.delete(key).catch(() => null);
@@ -264,8 +293,8 @@ export class R2ClinicalReportUploadStorage {
           id, assetId: id, key, sourceKey: key, derivativeKey,
           publicId: id, public_id: id, storageUrl: id,
           originalname: String(file.originalname || 'report').replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
-          mimetype: file.mimetype, size, bytes: size, storedBytes,
-          sha256: checksum, format, scanningStatus: 'not_scanned',
+          mimetype: storedMime, size, bytes: size, storedBytes,
+          sha256: checksum, format: storedFormat, scanningStatus: 'not_scanned',
           compressed,
         });
       } catch (error) {

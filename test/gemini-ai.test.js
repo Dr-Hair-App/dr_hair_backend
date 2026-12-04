@@ -343,7 +343,7 @@ describe('GeminiAiService Unit & Integration Tests', () => {
             transform(options) { width = options.width; inputWidths.push(width); return this; },
             output() {
               const bytes = webp(width === 2048 ? 2_400_000 : 1_400_000);
-              return Promise.resolve({ response: async () => ({ ok: true, arrayBuffer: async () => bytes }) });
+              return { response: async () => ({ ok: true, arrayBuffer: async () => bytes }) };
             },
           };
         },

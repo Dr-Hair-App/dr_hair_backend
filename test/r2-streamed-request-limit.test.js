@@ -9,7 +9,10 @@ test('R2 storage enforces the cumulative streamed file cap without Content-Lengt
   const originalLimit = config.upload.maxRequestSize;
   config.upload.maxRequestSize = 8;
   let putCalled = false;
-  setStorageBindings({ R2_MEDIA_BUCKET: { async put() { putCalled = true; } } });
+  setStorageBindings({
+    IMAGES: { input() { return { output: () => ({ response: async () => new Response(Buffer.from('RIFF0000WEBPwebp')) }) }; } },
+    R2_MEDIA_BUCKET: { async put() { putCalled = true; } },
+  });
   const req = {
     headers: { 'x-media-purpose': 'product' },
     user: { id: 7, role: 'admin' },

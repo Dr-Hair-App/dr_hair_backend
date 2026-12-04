@@ -23,6 +23,7 @@ const configureBindings = (runtimeEnv: typeof env): void => {
     setWorkerBindings(runtimeEnv);
   }
   if (
+    (runtimeEnv.R2_MEDIA_BUCKET && typeof runtimeEnv.R2_MEDIA_BUCKET.put === "function") ||
     (runtimeEnv.MEDIA_BUCKET && typeof runtimeEnv.MEDIA_BUCKET.put === "function") ||
     (runtimeEnv.ADMIN_MEDIA_BUCKET && typeof runtimeEnv.ADMIN_MEDIA_BUCKET.put === "function") ||
     (runtimeEnv.USER_MEDIA_BUCKET && typeof runtimeEnv.USER_MEDIA_BUCKET.put === "function")
