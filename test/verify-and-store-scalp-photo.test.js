@@ -1,8 +1,38 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { VerifyAndStoreScalpPhotoUseCase } from '../src/modules/hair_test/application/VerifyAndStoreScalpPhotoUseCase.js';
+import { R2ImageStorage } from '../src/modules/media/infrastructure/R2ImageStorage.js';
+import { setStorageBindings, clearStorageBindings } from '../src/shared/storage/runtime.js';
+import { SubmitHairTestUseCase } from '../src/modules/hair_test/application/SubmitHairTestUseCase.js';
 
 describe('VerifyAndStoreScalpPhotoUseCase', () => {
+  it('returns an owner-scoped asset ID from the real storage adapter', async () => {
+    const objects = new Map();
+    setStorageBindings({ DRHAIR_DEPLOYMENT_ENV: 'testing', R2_MEDIA_BUCKET: {
+      async put(key, data) { objects.set(key, data); },
+      async get(key) { return objects.has(key) ? { size: objects.get(key).length } : null; },
+      async delete(key) { objects.delete(key); },
+    } });
+    try {
+      const image = Buffer.alloc(30);
+      image.write('RIFF', 0); image.write('WEBP', 8); image.write('VP8X', 12);
+      const storage = new R2ImageStorage();
+      const useCase = new VerifyAndStoreScalpPhotoUseCase({
+        detectScalpImageUseCase: { execute: async () => ({ status: 'hairDetected' }) }, imageStorage: storage,
+      });
+      const result = await useCase.execute({ userId: 42, imageBuffer: image, mimeType: 'image/webp' });
+      assert.match(result.asset_id, /^[a-f\d-]{36}$/i);
+      assert.equal(result.asset_url, `/api/v1/media/assets/${result.asset_id}`);
+      assert.equal((await storage.getAuthenticatedImage(result.asset_id, { ownerUserId: 42 })).public_id, result.asset_id);
+      await assert.rejects(storage.getAuthenticatedImage(result.asset_id, { ownerUserId: 43 }), /not found/i);
+      let persisted = false;
+      const submit = new SubmitHairTestUseCase({
+        hairTestRepository: { async create() { persisted = true; } }, imageStorage: storage,
+      });
+      await assert.rejects(submit.execute({ userId: 43, formData: { full_name: 'Synthetic patient', photo_front_url: result.asset_url } }), /private image/i);
+      assert.equal(persisted, false);
+    } finally { clearStorageBindings(); }
+  });
   it('does not store a photo unless AI confirms a clear scalp photo', async () => {
     let uploads = 0;
     const useCase = new VerifyAndStoreScalpPhotoUseCase({
