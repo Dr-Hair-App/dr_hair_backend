@@ -75,3 +75,25 @@ test('failed progress upload cleanup removes both the object and its active medi
     clearStorageBindings();
   }
 });
+
+test('deleting one progress photo scopes storage deletion to the authenticated patient', async () => {
+  let deleted;
+  const controller = new PatientClinicalController({
+    progressCheckInRepository: {
+      removePhoto: async (userId, checkInId, angle) => {
+        assert.deepEqual([userId, checkInId, angle], [42, 'checkin-1', 'front']);
+        return { public_id: 'asset-1', delivery_type: 'authenticated' };
+      },
+      restorePhoto: async () => assert.fail('successful deletion must not restore the photo'),
+    },
+    imageStorage: {
+      deleteImage: async (publicId, options) => { deleted = { publicId, options }; },
+    },
+  });
+  const response = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  let error;
+  await controller.deleteProgressPhoto({ user: { id: 42 }, params: { checkInId: 'checkin-1', angle: 'front' } }, response, (cause) => { error = cause; });
+  assert.equal(error, undefined);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(deleted, { publicId: 'asset-1', options: { deliveryType: 'authenticated', ownerUserId: 42 } });
+});

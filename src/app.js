@@ -240,7 +240,7 @@ export const createApp = (overrides = {}) => {
   app.use('/api/v1/admin/products', container.routers.productAdminRouter);
   app.use('/api/v1/cart', container.routers.cartRouter);
   app.use('/cart', container.routers.cartRouter);
-  app.use('/api/v1/content', cacheControl({ maxAge: 60, sMaxAge: 120, staleWhileRevalidate: 300 }), container.routers.contentRouter);
+  app.use('/api/v1/content', cacheControl({ maxAge: 15, sMaxAge: 30, staleWhileRevalidate: 0 }), container.routers.contentRouter);
   app.get('/api/v1/commerce/coupons', cacheControl({ maxAge: 60, sMaxAge: 180, staleWhileRevalidate: 360 }), (req, res, next) => container.controllers.commerceController.listCoupons(req, res, next));
   app.use('/api/v1/commerce', container.routers.commerceRouter);
   app.use('/api/v1/patient/addresses', container.routers.patientAddressRouter);

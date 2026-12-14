@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ContentController } from '../src/modules/content/presentation/content.controller.js';
+import { HomeLayoutRepository } from '../src/modules/content/infrastructure/HomeLayoutRepository.js';
+import { store } from '../src/shared/database/store.js';
+
+const reset = () => {
+  delete store.homeLayoutDrafts;
+  delete store.homeLayoutActive;
+  delete store.homeLayoutRevisions;
+  delete store.homeLayoutIdempotency;
+};
+const response = () => ({ headers: {}, statusCode: 200, body: null, set(key, value) { this.headers[key] = value; return this; }, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; }, end() { return this; } });
+
+test('home layouts publish one immutable revision to web, Android and iOS and resolve platform eligibility', async () => {
+  reset();
+  const repository = new HomeLayoutRepository();
+  const controller = new ContentController({ contentRepository: {}, homeLayoutRepository: repository });
+  const sections = [{ id: 'hero', type: 'banner', order: 0, items: [
+    { id: 'banner-all', title: 'Shared banner', metadata: { platforms: ['web', 'android', 'ios'] } },
+    { id: 'banner-web', title: 'Web only', metadata: { platforms: ['web'] } },
+  ] }];
+  const draftRes = response();
+  await controller.saveHomeLayoutDraft({ params: { surface: 'mobile_home' }, body: { expectedDraftRevision: 0, sections }, user: { email: 'editor@example.com' } }, draftRes, (error) => { throw error; });
+  assert.equal(draftRes.body.data.draftRevision, 1);
+
+  const publishRes = response();
+  await controller.publishHomeLayout({ params: { surface: 'mobile_home' }, body: { expectedActiveRevision: 0 }, user: { email: 'publisher@example.com' }, get: () => 'publish-key-1' }, publishRes, (error) => { throw error; });
+  assert.equal(publishRes.body.data.revision, 1);
+
+  for (const platform of ['web', 'android', 'ios']) {
+    const res = response();
+    await controller.getPublishedHomeLayout({ query: { platform, surface: 'mobile_home', locale: 'en-IN' }, get: () => '' }, res, (error) => { throw error; });
+    assert.equal(res.body.data.revision, 1);
+    assert.equal(res.body.data.platform, platform);
+    assert.equal(res.body.data.sections[0].items.some((item) => item.id === 'banner-all'), true);
+    assert.equal(res.body.data.sections[0].items.some((item) => item.id === 'banner-web'), platform === 'web');
+  }
+
+  const retry = response();
+  await controller.publishHomeLayout({ params: { surface: 'mobile_home' }, body: { expectedActiveRevision: 0 }, user: { email: 'publisher@example.com' }, get: () => 'publish-key-1' }, retry, (error) => { throw error; });
+  assert.equal(retry.body.data.revision, 1, 'idempotent retry returns original revision');
+  reset();
+});
+
+test('home layout draft rejects stale writes and public resolver validates request and supports ETags', async () => {
+  reset();
+  const repository = new HomeLayoutRepository();
+  const controller = new ContentController({ contentRepository: {}, homeLayoutRepository: repository });
+  const sections = [{ id: 'empty', type: 'banner', items: [] }];
+  await repository.saveDraft('mobile_home', sections, 0);
+  await assert.rejects(() => repository.saveDraft('mobile_home', sections, 0), { code: 'STALE_DRAFT' });
+  const invalidRes = response();
+  let invalid;
+  await controller.getPublishedHomeLayout({ query: { platform: 'desktop', surface: 'mobile_home' } }, invalidRes, (error) => { invalid = error; });
+  assert.equal(invalid.statusCode, 400);
+  reset();
+});
+
+test('publishing banners through the existing Admin content flow compiles a shared layout revision', async () => {
+  reset();
+  const layouts = new HomeLayoutRepository();
+  const content = {
+    async listAdmin() { return { items: [
+      { id: 'hero-1', type: 'banner', title: 'Hero', status: 'published', metadata: { bannerPlacement: 'Home hero', platforms: ['web', 'ios'] } },
+      { id: 'card-1', type: 'banner', title: 'Card', status: 'published', metadata: { bannerPlacement: 'Home card', platforms: ['android'] } },
+    ] }; },
+  };
+  const controller = new ContentController({ contentRepository: content, homeLayoutRepository: layouts });
+  const revision = await controller.syncPublishedBanners('publisher@example.com');
+  assert.equal(revision.revision, 1);
+  assert.equal(revision.sections.length, 2);
+  assert.equal(revision.sections[0].items[0].id, 'hero-1');
+  assert.equal(revision.sections[1].items[0].id, 'card-1');
+  for (const platform of ['web', 'android', 'ios']) {
+    const res = response();
+    await controller.getPublishedHomeLayout({ query: { platform, surface: 'mobile_home', locale: 'en-IN' }, get: () => '' }, res, (error) => { throw error; });
+    assert.equal(res.body.data.revision, revision.revision);
+    const ids = res.body.data.sections.flatMap((section) => section.items.map((item) => item.id));
+    assert.deepEqual(ids, platform === 'web' ? ['hero-1'] : platform === 'android' ? ['card-1'] : ['hero-1']);
+  }
+  reset();
+});

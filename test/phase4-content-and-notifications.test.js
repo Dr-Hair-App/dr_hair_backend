@@ -124,6 +124,38 @@ describe('Phase 4 - Content and Notification Platform Tests', () => {
   });
 
   describe('Content Platform: Workflow & Provenance', () => {
+    it('filters scheduled home content by platform using inclusive start and exclusive end', async () => {
+      const now = new Date('2026-12-14T12:00:00.000Z');
+      for (const [title, metadata] of [
+        ['shared', { startsAt: '2026-12-14T12:00:00.000Z', endsAt: '2026-12-14T13:00:00.000Z' }],
+        ['web only', { platforms: ['web'] }],
+        ['future', { startsAt: '2026-12-14T12:00:01.000Z' }],
+        ['expired', { endsAt: '2026-12-14T12:00:00.000Z' }],
+      ]) {
+        await contentRepo.create({ type: 'banner', title, imageUrl: 'https://example.test/banner.webp', status: 'published', metadata });
+      }
+
+      const mobile = await contentRepo.listPublished({ type: 'banner', platform: 'android', now });
+      assert.deepEqual(mobile.map((item) => item.title), ['shared']);
+      const web = await contentRepo.listPublished({ type: 'banner', platform: 'web', now });
+      assert.deepEqual(new Set(web.map((item) => item.title)), new Set(['shared', 'web only']));
+      const legacy = await contentRepo.listPublished({ type: 'banner', now });
+      assert.deepEqual(legacy.map((item) => item.title), ['shared']);
+
+      await contentRepo.create({
+        type: 'banner', title: 'Inclusive date-only end', imageUrl: 'https://example.test/date.webp',
+        status: 'published', metadata: { endsAt: '2026-12-14' },
+      });
+      const duringEndDate = await contentRepo.listPublished({
+        type: 'banner', platform: 'android', now: new Date('2026-12-14T23:59:59.999Z'),
+      });
+      assert.ok(duringEndDate.some((item) => item.title === 'Inclusive date-only end'));
+      const afterEndDate = await contentRepo.listPublished({
+        type: 'banner', platform: 'android', now: new Date('2026-12-15T00:00:00.000Z'),
+      });
+      assert.ok(!afterEndDate.some((item) => item.title === 'Inclusive date-only end'));
+    });
+
     it('creates content in draft and transitions through review to published with approval metadata', async () => {
       const item = await contentRepo.create({
         type: 'tip',

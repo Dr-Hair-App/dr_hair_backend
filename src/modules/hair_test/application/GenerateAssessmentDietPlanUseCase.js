@@ -1,4 +1,5 @@
 import { BadRequestError, NotFoundError, UnauthorizedError } from '../../../shared/errors/index.js';
+import { requiresClinicianReview } from './clinical-review.js';
 
 export class GenerateAssessmentDietPlanUseCase {
   constructor({ hairTestRepository, treatmentRepository, progressCheckInRepository, geminiAiService }) {
@@ -21,8 +22,7 @@ export class GenerateAssessmentDietPlanUseCase {
       throw new BadRequestError('A completed AI assessment is required before creating a meal plan.');
     }
     const safetyRecommendation = this.geminiAiService.getConservativeNextStepRecommendation?.(hairTest);
-    if (assessment.next_step_recommendation?.type === 'doctor_appointment' ||
-        safetyRecommendation?.type === 'doctor_appointment') {
+    if (requiresClinicianReview(assessment) || requiresClinicianReview(safetyRecommendation)) {
       throw new BadRequestError('Please speak with a clinician before creating a meal plan for this assessment.');
     }
     const medicalContext = [

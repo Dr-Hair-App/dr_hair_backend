@@ -487,6 +487,21 @@ export class AppointmentController {
       const reason = String(rawReason || '').trim().slice(0, 500);
       if (!reason) throw new BadRequestError('Choose an appointment service before payment verification.');
 
+      const alreadyBookedForOrder = await this.appointmentRepository.findByPaymentOrderId?.(effectiveOrderId);
+      if (alreadyBookedForOrder && (effectivePaymentId === effectiveOrderId || effectivePaymentId === alreadyBookedForOrder.payment_transaction_id)) {
+        if (Number(alreadyBookedForOrder.userId) !== Number(req.user.id) || alreadyBookedForOrder.starts_at !== starts_at) {
+          throw new ConflictError('This payment has already been used for another appointment. Contact the clinic before retrying.');
+        }
+        if (String(alreadyBookedForOrder.payment_status || '').toLowerCase() !== 'paid') {
+          throw new ConflictError('This payment order is already attached to an appointment. Contact the clinic before retrying.');
+        }
+        const existingPatient = req._loadedUser || await this.userRepository.findById(req.user.id);
+        return sendSuccess(res, {
+          message: 'This payment was already verified and its appointment is confirmed.',
+          data: this.serialize(alreadyBookedForOrder, existingPatient),
+        });
+      }
+
       const alreadyBooked = effectivePaymentId !== effectiveOrderId
         ? await this.appointmentRepository.findByPaymentTransactionId(effectivePaymentId)
         : null;

@@ -25,4 +25,24 @@ describe('OpenAPI path registry', () => {
     const trafficBlock = spec.split('  /api/v1/admin/api-traffic:')[1]?.split('\n  /')[0] || '';
     assert.match(trafficBlock, /name: page[\s\S]*?maximum: 100000/);
   });
+
+  it('documents the appointment payment intent and idempotent verification routes', async () => {
+    const spec = await readFile(new URL('../docs/openapi.yaml', import.meta.url), 'utf8');
+    const intentBlock = spec.split('  /api/v1/patient/appointments/create-payment-intent:')[1]?.split('\n  /')[0] || '';
+    const verifyBlock = spec.split('  /api/v1/patient/appointments/verify-and-book:')[1]?.split('\n  /')[0] || '';
+    assert.match(intentBlock, /payment_session_id/);
+    assert.match(intentBlock, /tempOrderId/);
+    assert.match(verifyBlock, /cashfree_order_id/);
+    assert.match(verifyBlock, /payment_id/);
+    assert.match(verifyBlock, /lost response|network retry/i);
+  });
+
+  it('documents client-targeted scheduled home content', async () => {
+    const spec = await readFile(new URL('../docs/openapi.yaml', import.meta.url), 'utf8');
+    const contentBlock = spec.split('  /api/v1/content:')[1]?.split('\n  /')[0] || '';
+    const adminBlock = spec.split('  /api/v1/admin/content:')[1]?.split('\n  /')[0] || '';
+    assert.match(contentBlock, /name: platform[\s\S]*?enum: \[web, android, ios\]/);
+    assert.match(adminBlock, /platforms:[\s\S]*?uniqueItems: true/);
+    assert.match(adminBlock, /Date-only endsAt values include that whole date/);
+  });
 });

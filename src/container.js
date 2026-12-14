@@ -26,6 +26,7 @@ import { AdminApiTrafficRepository } from './modules/admin/infrastructure/AdminA
 import { CampaignRepository } from './modules/notifications/infrastructure/CampaignRepository.js';
 import { CampaignSchedulerService } from './modules/notifications/application/CampaignSchedulerService.js';
 import { ContentRepository } from './modules/content/infrastructure/ContentRepository.js';
+import { HomeLayoutRepository } from './modules/content/infrastructure/HomeLayoutRepository.js';
 import { AddressRepository } from './modules/commerce/infrastructure/AddressRepository.js';
 import { InventoryRepository } from './modules/commerce/infrastructure/InventoryRepository.js';
 import { OrderRepository } from './modules/commerce/infrastructure/OrderRepository.js';
@@ -501,7 +502,8 @@ export const createContainer = (overrides = {}) => {
     campaignSchedulerService,
     auditEventRepository,
   });
-  const contentController = new ContentController({ contentRepository, auditEventRepository });
+  const homeLayoutRepository = new HomeLayoutRepository();
+  const contentController = new ContentController({ contentRepository, auditEventRepository, homeLayoutRepository });
   const categoryController = new CategoryController({ listCategoriesUseCase, categoryRepository });
   const videoController = new VideoController({ videoRepository, listCategoriesUseCase });
   const productController = new ProductController({

@@ -195,6 +195,12 @@ export const createAdminRouter = ({ adminController, notificationController, vid
   router.delete('/media/videos', requireAnyPermission('content.edit', 'content.publish'), videoController.deleteVideo);
 
   if (contentController) {
+    router.get('/content/home/:surface', requireAnyPermission('content.edit', 'content.publish'), contentController.getHomeLayoutDraft);
+    router.put('/content/home/:surface/draft', requirePermission('content.edit'), contentController.saveHomeLayoutDraft);
+    router.post('/content/home/:surface/preview', requireAnyPermission('content.edit', 'content.publish'), contentController.previewHomeLayout);
+    router.post('/content/home/:surface/publish', requirePermission('content.publish'), contentController.publishHomeLayout);
+    router.get('/content/home/:surface/revisions', requireAnyPermission('content.edit', 'content.publish'), contentController.listHomeLayoutRevisions);
+    router.post('/content/home/:surface/rollback', requirePermission('content.publish'), contentController.rollbackHomeLayout);
     router.get('/content', requireAnyPermission('content.edit', 'content.publish'), contentController.listAdmin);
     router.post('/content', requirePermission('content.edit'), enforceUploadRequestSize, uploadAdminContentMedia, parseAdminContentPayload('content'), validateAdminContentUpload({ body: createAdminContentSchema }), contentController.createContent, cleanupAdminContentUploadOnError);
     router.patch('/content/:id/status', requirePermission('content.publish'), validate({ params: adminContentIdSchema, body: updateAdminContentStatusSchema }), contentController.updateStatus);

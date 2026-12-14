@@ -19,6 +19,7 @@ tags:
   - name: Videos
   - name: Commerce
   - name: Admin
+  - name: Content
   - name: Media
   - name: Patient app
   - name: Support
@@ -1311,7 +1312,8 @@ paths:
                             items: { type: object }
     post:
       tags: [Appointments]
-      summary: Book an in-clinic appointment with consultation fee payment details
+      summary: Book an in-clinic appointment with pay-at-clinic details
+      description: Books a pending appointment for payment at the clinic. Online payments use the create-payment-intent and verify-and-book routes.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1325,13 +1327,79 @@ paths:
                 reason: { type: string, example: 'Hair loss consultation & trichoscopy' }
                 consultation_fee: { type: number, default: 500, example: 500 }
                 payment_method: { type: string, enum: [Pay at clinic, UPI, Card, Netbanking], example: 'Pay at clinic' }
-                payment_status: { type: string, enum: [Pending], default: Pending, example: Pending, description: 'Must be Pending until provider payment gateway is integrated' }
-                payment_transaction_id: { type: string, nullable: true, example: null }
+                payment_status: { type: string, enum: [Pending], default: Pending, example: Pending }
       responses:
         '201': { $ref: '#/components/responses/Success' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { description: Slot conflict }
+
+  /api/v1/patient/appointments/create-payment-intent:
+    post:
+      tags: [Appointments]
+      summary: Create a Cashfree payment intent for a clinic appointment
+      description: Creates an online payment intent for the authenticated patient and requested slot. The returned order ID, session ID, and temporary order ID are used by verify-and-book.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [starts_at, reason]
+              properties:
+                starts_at: { type: string, format: date-time }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Payment intent created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          orderId: { type: string }
+                          intent_id: { type: string }
+                          order_id: { type: string }
+                          payment_session_id: { type: string, nullable: true }
+                          provider: { type: string }
+                          amount: { type: number }
+                          amountFormatted: { type: number }
+                          currency: { type: string, example: INR }
+                          starts_at: { type: string, format: date-time }
+                          tempOrderId: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/patient/appointments/verify-and-book:
+    post:
+      tags: [Appointments]
+      summary: Verify a captured appointment payment and book the slot
+      description: Safe to retry after a lost response; a previously paid appointment for the same patient and slot is returned without charging or booking again.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [starts_at, reason, cashfree_order_id]
+              properties:
+                starts_at: { type: string, format: date-time }
+                reason: { type: string, maxLength: 500 }
+                cashfree_order_id: { type: string }
+                order_id: { type: string, description: Alias for cashfree_order_id }
+                payment_id: { type: string, description: Optional provider payment reference }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Payment already used by another patient or appointment }
 
   /api/v1/patient/appointments/{appointmentId}:
     patch:
@@ -3647,6 +3715,10 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, default: 50 }
+        - name: platform
+          in: query
+          description: Filter published content for the requesting app or web client. Items without metadata.platforms are shared across clients.
+          schema: { type: string, enum: [web, android, ios] }
       responses:
         '200': { $ref: '#/components/responses/Success' }
 
@@ -3721,7 +3793,18 @@ paths:
                 metadata:
                   type: object
                   additionalProperties: true
-                  description: Banner presentation settings and mobile home-screen layer layout returned by the published content API.
+                  description: Banner presentation and mobile home-screen layout settings. Date-only endsAt values include that whole date; timestamps are exclusive.
+                  properties:
+                    platforms:
+                      type: array
+                      minItems: 1
+                      uniqueItems: true
+                      items: { type: string, enum: [web, android, ios] }
+                    startsAt: { type: string, description: ISO date or timestamp when the content becomes visible. }
+                    endsAt: { type: string, description: ISO date or exclusive timestamp when the content stops being visible. }
+                    bannerPlacement: { type: string, enum: ['Home hero', 'Home card'] }
+                    ctaText: { type: string }
+                    titleAccentText: { type: string }
                 patient_consent_confirmed: { type: boolean, description: Required to publish patient stories. }
           multipart/form-data:
             schema:
@@ -3737,6 +3820,126 @@ paths:
       responses:
         '201': { $ref: '#/components/responses/Success' }
         '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/content/home:
+    get:
+      tags: [Content]
+      summary: Read the active versioned homepage layout
+      parameters:
+        - { name: platform, in: query, required: true, schema: { type: string, enum: [web, android, ios] } }
+        - { name: surface, in: query, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+        - { name: locale, in: query, schema: { type: string, default: en-IN } }
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: Active layout or valid empty layout
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              example:
+                status: success
+                data:
+                  schema_version: 1
+                  revision: 12
+                  platform: android
+                  surface: mobile_home
+                  locale: en-IN
+                  valid_until: null
+                  sections:
+                    - id: home-banners
+                      type: banner
+                      order: 0
+                      items: []
+        '304': { description: Layout has not changed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/admin/content/home/{surface}:
+    get:
+      tags: [Admin]
+      summary: Read home layout draft and active revision
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/v1/admin/content/home/{surface}/draft:
+    put:
+      tags: [Admin]
+      summary: Save a version-checked homepage draft
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedDraftRevision, sections]
+              properties:
+                expectedDraftRevision: { type: integer, minimum: 0 }
+                sections: { type: array, items: { $ref: '#/components/schemas/HomeSection' } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/admin/content/home/{surface}/preview:
+    post:
+      tags: [Admin]
+      summary: Validate and preview a draft homepage layout
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [sections], properties: { sections: { type: array, items: { $ref: '#/components/schemas/HomeSection' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/admin/content/home/{surface}/publish:
+    post:
+      tags: [Admin]
+      summary: Publish the saved draft as a new immutable revision
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [expectedActiveRevision], properties: { expectedActiveRevision: { type: integer, minimum: 0 } } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/admin/content/home/{surface}/revisions:
+    get:
+      tags: [Admin]
+      summary: List immutable published homepage revisions
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+  /api/v1/admin/content/home/{surface}/rollback:
+    post:
+      tags: [Admin]
+      summary: Publish a new revision using an older revision's snapshot
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [revision], properties: { revision: { type: integer, minimum: 1 } } }
+      responses:
+        '200': { $ref: '#/components/responses/Success' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -3949,6 +4152,22 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    HomeSection:
+      type: object
+      required: [id, type, items]
+      properties:
+        id: { type: string, minLength: 1 }
+        type: { type: string, enum: [banner, featured_products, faq, tip, video, review, story, clinic, treatment, custom] }
+        order: { type: integer }
+        enabled: { type: boolean, default: true }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
+            additionalProperties: true
     SuccessEnvelope:
       type: object
       properties:

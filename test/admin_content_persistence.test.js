@@ -160,6 +160,31 @@ describe('Admin content persistence and permissions', () => {
     assert.equal(banner.actionUrl, '/hair-test');
     assert.deepEqual(banner.metadata, metadata);
 
+    const webOnly = await api('/admin/content', { actor: 'publisher', method: 'POST', body: {
+      type: 'banner', title: 'Web only sync fixture', imageUrl: 'https://example.test/web.webp', status: 'published',
+      metadata: { platforms: ['web'] },
+    } });
+    assert.equal(webOnly.response.status, 201);
+    const webFeed = await api('/content?type=banner&placement=home&platform=web&limit=100');
+    const iosFeed = await api('/content?type=banner&placement=home&platform=ios&limit=100');
+    assert.ok(webFeed.payload.data.some((item) => item.id === webOnly.payload.data.id));
+    assert.ok(!iosFeed.payload.data.some((item) => item.id === webOnly.payload.data.id));
+    const invalidPlatform = await api('/content?platform=desktop');
+    assert.equal(invalidPlatform.response.status, 400);
+
+    const invalidMetadataUpdate = await api(`/admin/content/${encodeURIComponent(webOnly.payload.data.id)}`, {
+      actor: 'publisher',
+      method: 'PUT',
+      body: { metadata: { platforms: ['web', 'desktop'] } },
+    });
+    assert.equal(invalidMetadataUpdate.response.status, 400);
+    const invalidScheduleUpdate = await api(`/admin/content/${encodeURIComponent(webOnly.payload.data.id)}`, {
+      actor: 'publisher',
+      method: 'PUT',
+      body: { metadata: { startsAt: '2030-01-02T00:00:00Z', endsAt: '2030-01-01T00:00:00Z' } },
+    });
+    assert.equal(invalidScheduleUpdate.response.status, 400);
+
     const deleted = await api(`/admin/content/${encodeURIComponent(id)}`, {
       actor: 'publisher',
       method: 'DELETE',

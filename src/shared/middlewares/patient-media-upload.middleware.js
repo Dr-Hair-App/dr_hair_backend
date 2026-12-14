@@ -1,5 +1,6 @@
 import { BadRequestError } from '../errors/index.js';
 import { getBucketsForKey } from '../storage/runtime.js';
+import { MediaAssetRepository } from '../../modules/media/infrastructure/MediaAssetRepository.js';
 import { uploadProfilePhotoToR2, uploadScalpPhotosToR2 } from './upload.middleware.js';
 
 const isMultipart = (req) => String(req.headers['content-type'] || '').toLowerCase().startsWith('multipart/form-data;');
@@ -58,7 +59,7 @@ export const parseProgressCheckInMultipart = (req, res, next) => {
     const files = Object.values(req.files || {}).flat();
     const photos = files.map((file) => ({
       angle: String(file.fieldname || '').replace(/^photo_/, ''),
-      public_id: file.key,
+      public_id: file.assetId,
       url: file.secureUrl,
       file_name: file.originalName || file.originalname || '',
       mime_type: file.mimetype,
@@ -67,9 +68,9 @@ export const parseProgressCheckInMultipart = (req, res, next) => {
     if (photos.length < 1 || photos.length > 3) {
       throw new BadRequestError('Attach one to three progress photos using photo_front, photo_top, or photo_back.');
     }
-    req._directProgressAssets = new Map(files.map((file) => [file.key, {
+    req._directProgressAssets = new Map(files.map((file) => [file.assetId, {
       type: 'authenticated',
-      public_id: file.key,
+      public_id: file.assetId,
       secure_url: file.secureUrl,
       format: file.format,
       bytes: file.bytes,
@@ -89,17 +90,22 @@ const uploadedFiles = (req) => [
 export const cleanupPatientUploadedMedia = async (req) => {
   const cleaned = req._patientMediaCleanedKeys || new Set();
   await Promise.all(uploadedFiles(req).map(async (file) => {
-    if (!file.key) return;
-    if (cleaned.has(file.key)) return;
+    if (!file.key || cleaned.has(file.key) || (file.assetId && cleaned.has(file.assetId))) return;
+    let objectGone = false;
     for (const bucket of getBucketsForKey(file.key)) {
       try {
-        if (typeof bucket.head === 'function' && !(await bucket.head(file.key))) continue;
+        if (typeof bucket.head === 'function' && !(await bucket.head(file.key))) {
+          objectGone = true;
+          continue;
+        }
         await bucket.delete(file.key);
-        return;
+        objectGone = true;
+        break;
       } catch {
         // Preserve the request error if best-effort object cleanup fails.
       }
     }
+    if (objectGone && file.assetId) await new MediaAssetRepository().markDeleted(file.assetId).catch(() => null);
   }));
 };
 

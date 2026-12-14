@@ -125,7 +125,7 @@ export class ContentRepository {
     return this.update(id, updates);
   }
 
-  async listPublished({ type, types = [], placement, limit = 50 } = {}) {
+  async listPublished({ type, types = [], placement, limit = 50, platform, now = new Date() } = {}) {
     const parsedLimit = Math.max(1, Math.min(100, parseInt(limit, 10) || 50));
     const normalizedTypes = Array.isArray(types)
       ? [...new Set(types.map((value) => String(value || '').trim()).filter(Boolean))]
@@ -146,10 +146,10 @@ export class ContentRepository {
         ];
       }
 
-      return ContentItemModel.find(query)
+      const items = await ContentItemModel.find(query)
         .sort({ sortOrder: 1, created_at: -1 })
-        .limit(parsedLimit)
         .lean();
+      return items.filter((item) => isContentEligible(item, { platform, now })).slice(0, parsedLimit);
     }
 
     store.contentItems = store.contentItems || [];
@@ -166,7 +166,7 @@ export class ContentRepository {
     }
 
     items.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0) || new Date(b.created_at) - new Date(a.created_at));
-    return items.slice(0, parsedLimit);
+    return items.filter((item) => isContentEligible(item, { platform, now })).slice(0, parsedLimit);
   }
 
   async listAdmin({ type, status, placement, page = 1, limit = 50 } = {}) {
@@ -228,4 +228,25 @@ export class ContentRepository {
     store.contentItems.splice(index, 1);
     return true;
   }
+}
+
+function isContentEligible(item, { platform, now }) {
+  const metadata = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+  const targets = Array.isArray(metadata.platforms) ? metadata.platforms : null;
+  if (targets && (!platform || (!targets.includes(platform) && !targets.includes('all')))) return false;
+  const startsAt = metadata.startsAt ? Date.parse(metadata.startsAt) : null;
+  const endsAt = metadata.endsAt ? parseScheduleEnd(metadata.endsAt) : null;
+  const currentTime = now instanceof Date ? now.getTime() : Date.parse(now);
+  if (startsAt !== null && Number.isFinite(startsAt) && currentTime < startsAt) return false;
+  if (endsAt !== null && Number.isFinite(endsAt) && currentTime >= endsAt) return false;
+  return true;
+}
+
+function parseScheduleEnd(value) {
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return parsed;
+  // Admin's date-only "Hide after" value is inclusive for that calendar day.
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? parsed + 24 * 60 * 60 * 1000
+    : parsed;
 }

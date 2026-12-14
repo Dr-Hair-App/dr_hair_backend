@@ -770,14 +770,15 @@ export class PatientClinicalController {
 
   deleteProgressPhoto = async (req, res, next) => {
     try {
+      const userId = Number(req.user.id);
       const angle = String(req.params.angle || '').toLowerCase();
       if (!['front', 'top', 'back'].includes(angle)) throw new BadRequestError('angle must be front, top, or back.');
-      const photo = await this.progressCheckInRepository.removePhoto(req.user.id, req.params.checkInId, angle);
+      const photo = await this.progressCheckInRepository.removePhoto(userId, req.params.checkInId, angle);
       if (!photo) throw new NotFoundError('Progress photo was not found.');
       try {
         await this.imageStorage.deleteImage(photo.public_id, { deliveryType: photo.delivery_type || 'upload', ownerUserId: userId });
       } catch {
-        await this.progressCheckInRepository.restorePhoto(req.user.id, req.params.checkInId, photo);
+        await this.progressCheckInRepository.restorePhoto(userId, req.params.checkInId, photo);
         throw new AppError('The photo could not be deleted from storage. The clinical record was restored; retry later.', 503);
       }
       return sendSuccess(res, { message: 'Progress photo deleted from storage and the clinical record.' });
