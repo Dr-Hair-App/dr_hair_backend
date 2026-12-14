@@ -3902,7 +3902,8 @@ paths:
   /api/v1/admin/content/home/{surface}/publish:
     post:
       tags: [Admin]
-      summary: Publish the saved draft as a new immutable revision
+      summary: Publish the saved draft and sync its banners to the paired home surface
+      description: Publishing marketing_home or mobile_home also replaces the paired surface's banner sections while preserving its non-banner sections. portal_home remains independent.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
@@ -3927,7 +3928,8 @@ paths:
   /api/v1/admin/content/home/{surface}/rollback:
     post:
       tags: [Admin]
-      summary: Publish a new revision using an older revision's snapshot
+      summary: Restore an older revision and sync its banners to the paired home surface
+      description: Rolling back marketing_home or mobile_home also replaces the paired surface's banner sections while preserving its non-banner sections. portal_home remains independent.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: surface, in: path, required: true, schema: { type: string, enum: [marketing_home, mobile_home, portal_home] } }
