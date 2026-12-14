@@ -137,3 +137,43 @@ test('legacy banner publishing preserves existing non-banner home sections on bo
   }
   reset();
 });
+
+test('rolling back a home layout restores paired-surface banners and keeps target editorial sections', async () => {
+  reset();
+  const repository = new HomeLayoutRepository();
+  const controller = new ContentController({ contentRepository: {}, homeLayoutRepository: repository });
+  await repository.publish('marketing_home', {
+    sections: [{ id: 'marketing-faq', type: 'faq', order: 3, items: [{ id: 'faq-1' }] }],
+    expectedActiveRevision: 0,
+    idempotencyKey: 'marketing-editorial-seed-1',
+  });
+  const save = async (expectedDraftRevision, title) => controller.saveHomeLayoutDraft({
+    params: { surface: 'mobile_home' },
+    body: { expectedDraftRevision, sections: [{ id: 'home-banners', type: 'banner', order: 0, items: [{ id: 'hero', title }] }] },
+    user: { email: 'editor@example.com' },
+  }, response(), (error) => { throw error; });
+  const publish = async (expectedActiveRevision, idempotencyKey) => {
+    const res = response();
+    await controller.publishHomeLayout({ params: { surface: 'mobile_home' }, body: { expectedActiveRevision }, user: { email: 'publisher@example.com' }, get: () => idempotencyKey }, res, (error) => { throw error; });
+    return res.body.data;
+  };
+
+  await save(0, 'Original hero');
+  const first = await publish(0, 'publish-original-hero-1');
+  await save(1, 'Updated hero');
+  await publish(1, 'publish-updated-hero-1');
+
+  const rollbackRes = response();
+  await controller.rollbackHomeLayout({
+    params: { surface: 'mobile_home' },
+    body: { revision: first.revision },
+    user: { email: 'publisher@example.com' },
+    get: () => 'rollback-original-hero-1',
+  }, rollbackRes, (error) => { throw error; });
+  assert.deepEqual(rollbackRes.body.data.mirroredRevisions, { marketing_home: 4 });
+  const marketing = response();
+  await controller.getPublishedHomeLayout({ query: { platform: 'web', surface: 'marketing_home', locale: 'en-IN' }, get: () => '' }, marketing, (error) => { throw error; });
+  assert.equal(marketing.body.data.sections.some((section) => section.id === 'marketing-faq'), true);
+  assert.equal(marketing.body.data.sections.find((section) => section.id === 'home-banners').items[0].title, 'Original hero');
+  reset();
+});
