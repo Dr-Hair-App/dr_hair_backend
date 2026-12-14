@@ -16,6 +16,11 @@ test('home layouts publish one immutable revision to web, Android and iOS and re
   reset();
   const repository = new HomeLayoutRepository();
   const controller = new ContentController({ contentRepository: {}, homeLayoutRepository: repository });
+  await repository.publish('marketing_home', {
+    sections: [{ id: 'marketing-faq', type: 'faq', order: 2, items: [{ id: 'faq-1' }] }],
+    expectedActiveRevision: 0,
+    idempotencyKey: 'marketing-seed-1',
+  });
   const sections = [{ id: 'hero', type: 'banner', order: 0, items: [
     { id: 'banner-all', title: 'Shared banner', metadata: { platforms: ['web', 'android', 'ios'] } },
     { id: 'banner-web', title: 'Web only', metadata: { platforms: ['web'] } },
@@ -27,6 +32,13 @@ test('home layouts publish one immutable revision to web, Android and iOS and re
   const publishRes = response();
   await controller.publishHomeLayout({ params: { surface: 'mobile_home' }, body: { expectedActiveRevision: 0 }, user: { email: 'publisher@example.com' }, get: () => 'publish-key-1' }, publishRes, (error) => { throw error; });
   assert.equal(publishRes.body.data.revision, 1);
+  assert.deepEqual(publishRes.body.data.mirroredRevisions, { marketing_home: 2 });
+
+  const marketingRes = response();
+  await controller.getPublishedHomeLayout({ query: { platform: 'web', surface: 'marketing_home', locale: 'en-IN' }, get: () => '' }, marketingRes, (error) => { throw error; });
+  assert.equal(marketingRes.body.data.revision, 2);
+  assert.equal(marketingRes.body.data.sections.some((section) => section.id === 'marketing-faq'), true);
+  assert.equal(marketingRes.body.data.sections.some((section) => section.items?.some((item) => item.id === 'banner-all')), true);
 
   for (const platform of ['web', 'android', 'ios']) {
     const res = response();
@@ -84,17 +96,44 @@ test('publishing banners through the existing Admin content flow compiles a shar
     ] }; },
   };
   const controller = new ContentController({ contentRepository: content, homeLayoutRepository: layouts });
-  const revision = await controller.syncPublishedBanners('publisher@example.com');
-  assert.equal(revision.revision, 1);
-  assert.equal(revision.sections.length, 2);
-  assert.equal(revision.sections[0].items[0].id, 'hero-1');
-  assert.equal(revision.sections[1].items[0].id, 'card-1');
-  for (const platform of ['web', 'android', 'ios']) {
-    const res = response();
-    await controller.getPublishedHomeLayout({ query: { platform, surface: 'mobile_home', locale: 'en-IN' }, get: () => '' }, res, (error) => { throw error; });
-    assert.equal(res.body.data.revision, revision.revision);
-    const ids = res.body.data.sections.flatMap((section) => section.items.map((item) => item.id));
-    assert.deepEqual(ids, platform === 'web' ? ['hero-1'] : platform === 'android' ? ['card-1'] : ['hero-1']);
+  const revisions = await controller.syncPublishedBanners('publisher@example.com');
+  assert.deepEqual(Object.keys(revisions).sort(), ['marketing_home', 'mobile_home']);
+  for (const surface of ['marketing_home', 'mobile_home']) {
+    const revision = revisions[surface];
+    assert.equal(revision.revision, 1);
+    assert.equal(revision.sections.length, 2);
+    assert.equal(revision.sections[0].items[0].id, 'hero-1');
+    assert.equal(revision.sections[1].items[0].id, 'card-1');
+    for (const platform of ['web', 'android', 'ios']) {
+      const res = response();
+      await controller.getPublishedHomeLayout({ query: { platform, surface, locale: 'en-IN' }, get: () => '' }, res, (error) => { throw error; });
+      assert.equal(res.body.data.revision, revision.revision);
+      const ids = res.body.data.sections.flatMap((section) => section.items.map((item) => item.id));
+      assert.deepEqual(ids, platform === 'web' ? ['hero-1'] : platform === 'android' ? ['card-1'] : ['hero-1']);
+    }
+  }
+  reset();
+});
+
+test('legacy banner publishing preserves existing non-banner home sections on both surfaces', async () => {
+  reset();
+  const layouts = new HomeLayoutRepository();
+  for (const surface of ['marketing_home', 'mobile_home']) {
+    await layouts.publish(surface, {
+      sections: [{ id: `${surface}-faqs`, type: 'faq', order: 0, items: [{ id: `${surface}-faq-1` }] }],
+      expectedActiveRevision: 0,
+      idempotencyKey: `${surface}-seed-1`,
+    });
+  }
+  const content = {
+    async listAdmin() { return { items: [{ id: 'hero-2', type: 'banner', title: 'Updated hero', status: 'published', metadata: {} }] }; },
+  };
+  const controller = new ContentController({ contentRepository: content, homeLayoutRepository: layouts });
+  const revisions = await controller.syncPublishedBanners('publisher@example.com');
+  for (const surface of ['marketing_home', 'mobile_home']) {
+    assert.equal(revisions[surface].revision, 2);
+    assert.equal(revisions[surface].sections.some((section) => section.id === `${surface}-faqs`), true);
+    assert.equal(revisions[surface].sections.find((section) => section.id === 'home-banners').items[0].id, 'hero-2');
   }
   reset();
 });

@@ -20,17 +20,28 @@ export class ContentController {
       imageUrl: item.imageUrl || '', actionUrl: item.actionUrl || '', placement: item.placement || 'home',
       status: item.status, sortOrder: Number(item.sortOrder) || 0, metadata: item.metadata || {}, provenance: item.provenance || {},
     });
-    const sections = [
+    const bannerSections = [
       { id: 'home-banners', type: 'banner', order: 0, items: items.filter((item) => item.metadata?.bannerPlacement !== 'Home card').map(toLayoutItem) },
       { id: 'home-cards', type: 'banner', order: 1, items: items.filter((item) => item.metadata?.bannerPlacement === 'Home card').map(toLayoutItem) },
     ];
-    const active = await this.homeLayoutRepository.getActive('mobile_home', 'web', 'en-IN');
-    return this.homeLayoutRepository.publish('mobile_home', {
-      sections,
-      expectedActiveRevision: Number(active?.revision || 0),
-      actor,
-      idempotencyKey: `content-sync-${randomUUID()}`,
-    });
+    const revisions = {};
+    for (const surface of ['marketing_home', 'mobile_home']) {
+      const active = await this.homeLayoutRepository.getActive(surface, 'web', 'en-IN');
+      const current = active
+        ? await this.homeLayoutRepository.getRevision(surface, active.revision)
+        : null;
+      const sections = [
+        ...(current?.sections || []).filter((section) => section.type !== 'banner'),
+        ...bannerSections,
+      ];
+      revisions[surface] = await this.homeLayoutRepository.publish(surface, {
+        sections,
+        expectedActiveRevision: Number(active?.revision || 0),
+        actor,
+        idempotencyKey: `content-sync-${surface}-${randomUUID()}`,
+      });
+    }
+    return revisions;
   };
 
   getPublishedHomeLayout = async (req, res, next) => {
@@ -109,10 +120,12 @@ export class ContentController {
       validateSections(draft.sections);
       const idempotencyKey = req.get('Idempotency-Key') || req.body?.idempotencyKey;
       if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length < 8 || idempotencyKey.length > 128) throw new BadRequestError('A valid Idempotency-Key is required to publish.');
-      const snapshot = await this.homeLayoutRepository.publish(surface, { sections: draft.sections, expectedActiveRevision: req.body?.expectedActiveRevision ?? 0, actor: req.user?.email || req.user?.login || 'admin', idempotencyKey });
-      await this.auditEventRepository?.record?.({ actor: snapshot.createdBy, action: 'home_layout.published', target: `home-layout:${surface}`, metadata: { revision: snapshot.revision } }).catch(() => null);
+      const actor = req.user?.email || req.user?.login || 'admin';
+      const snapshot = await this.homeLayoutRepository.publish(surface, { sections: draft.sections, expectedActiveRevision: req.body?.expectedActiveRevision ?? 0, actor, idempotencyKey });
+      const mirroredRevisions = await mirrorHomeBannerSections(this.homeLayoutRepository, surface, snapshot, actor, idempotencyKey);
+      await this.auditEventRepository?.record?.({ actor: snapshot.createdBy, action: 'home_layout.published', target: `home-layout:${surface}`, metadata: { revision: snapshot.revision, mirroredRevisions } }).catch(() => null);
       await bumpCatalogCacheVersion();
-      return sendSuccess(res, { message: 'Home layout published.', data: snapshot });
+      return sendSuccess(res, { message: 'Home layout published.', data: { ...snapshot, mirroredRevisions } });
     } catch (error) { next(mapHomeLayoutError(error)); }
   };
 
@@ -129,8 +142,10 @@ export class ContentController {
       const active = await this.homeLayoutRepository.getActive(surface, 'web', 'en-IN');
       const idempotencyKey = req.get('Idempotency-Key');
       if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length < 8 || idempotencyKey.length > 128) throw new BadRequestError('A valid Idempotency-Key is required to roll back.');
-      const rolledBack = await this.homeLayoutRepository.publish(surface, { sections: snapshot.sections, expectedActiveRevision: Number(active?.revision || 0), actor: req.user?.email || 'admin', idempotencyKey, rollbackFrom: revision });
-      return sendSuccess(res, { message: `Rolled back from revision ${revision}.`, data: rolledBack });
+      const actor = req.user?.email || 'admin';
+      const rolledBack = await this.homeLayoutRepository.publish(surface, { sections: snapshot.sections, expectedActiveRevision: Number(active?.revision || 0), actor, idempotencyKey, rollbackFrom: revision });
+      const mirroredRevisions = await mirrorHomeBannerSections(this.homeLayoutRepository, surface, rolledBack, actor, idempotencyKey);
+      return sendSuccess(res, { message: `Rolled back from revision ${revision}.`, data: { ...rolledBack, mirroredRevisions } });
     } catch (error) { next(mapHomeLayoutError(error)); }
   };
 
@@ -396,6 +411,26 @@ export class ContentController {
       next(error);
     }
   };
+}
+
+async function mirrorHomeBannerSections(repository, sourceSurface, sourceSnapshot, actor, idempotencyKey) {
+  const targetSurface = sourceSurface === 'mobile_home' ? 'marketing_home'
+    : sourceSurface === 'marketing_home' ? 'mobile_home' : null;
+  if (!targetSurface) return {};
+  const active = await repository.getActive(targetSurface, 'web', 'en-IN');
+  const current = active ? await repository.getRevision(targetSurface, active.revision) : null;
+  const sharedBanners = (sourceSnapshot.sections || []).filter((section) => section.type === 'banner');
+  const sections = [
+    ...(current?.sections || []).filter((section) => section.type !== 'banner'),
+    ...sharedBanners,
+  ];
+  const mirrored = await repository.publish(targetSurface, {
+    sections,
+    expectedActiveRevision: Number(active?.revision || 0),
+    actor,
+    idempotencyKey: `home-mirror-${hashString(`${idempotencyKey}:${targetSurface}`)}`,
+  });
+  return { [targetSurface]: mirrored.revision };
 }
 
 const PLATFORMS = new Set(['web', 'android', 'ios']);
