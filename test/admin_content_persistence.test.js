@@ -169,6 +169,19 @@ describe('Admin content persistence and permissions', () => {
     const iosFeed = await api('/content?type=banner&placement=home&platform=ios&limit=100');
     assert.ok(webFeed.payload.data.some((item) => item.id === webOnly.payload.data.id));
     assert.ok(!iosFeed.payload.data.some((item) => item.id === webOnly.payload.data.id));
+
+    const [marketingWeb, mobileAndroid, mobileIos] = await Promise.all([
+      api('/content/home?platform=web&surface=marketing_home&locale=en-IN'),
+      api('/content/home?platform=android&surface=mobile_home&locale=en-IN'),
+      api('/content/home?platform=ios&surface=mobile_home&locale=en-IN'),
+    ]);
+    for (const result of [marketingWeb, mobileAndroid, mobileIos]) {
+      assert.equal(result.response.status, 200);
+      assert.ok(result.payload.data.sections.some((section) => section.items.some((item) => item.id === id)));
+    }
+    assert.ok(marketingWeb.payload.data.sections.some((section) => section.items.some((item) => item.id === webOnly.payload.data.id)));
+    assert.ok(!mobileAndroid.payload.data.sections.some((section) => section.items.some((item) => item.id === webOnly.payload.data.id)));
+    assert.ok(!mobileIos.payload.data.sections.some((section) => section.items.some((item) => item.id === webOnly.payload.data.id)));
     const invalidPlatform = await api('/content?platform=desktop');
     assert.equal(invalidPlatform.response.status, 400);
 
