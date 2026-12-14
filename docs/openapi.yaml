@@ -715,7 +715,7 @@ paths:
     post:
       tags: [Hair tests]
       summary: Verify and store one assessment photo
-      description: Authenticated patients send a compressed verification preview and one prepared original. The API calls the vision provider first. It converts and saves the original as a private WebP R2 asset only when the result is hairDetected; other results never write an image object. The response includes a stable canonical media URL for the final assessment submit request. Each part is limited to 25 MiB.
+      description: Authenticated patients send one prepared WebP. The API calls the vision provider first and stores the same file as a private R2 asset only when the result is hairDetected. Older clients can still provide a separate original for storage. The response includes a stable canonical media URL for assessment submission. Each part is limited to 25 MiB.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -723,11 +723,11 @@ paths:
           multipart/form-data:
             schema:
               type: object
-              required: [image, original]
+              required: [image]
               properties:
                 label: { type: string, maxLength: 80 }
-                image: { type: string, format: binary, description: Compressed preview used for AI verification. }
-                original: { type: string, format: binary, description: Prepared source image saved as lossless WebP only after AI confirmation. }
+                image: { type: string, format: binary, description: Prepared WebP used for verification and storage. }
+                original: { type: string, format: binary, description: Optional legacy storage source. }
       responses:
         '200': { description: Verification result, with asset_id and asset_url only when the photo is confirmed and stored. }
         '400': { $ref: '#/components/responses/BadRequest' }

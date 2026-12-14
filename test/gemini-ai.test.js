@@ -126,6 +126,37 @@ describe('GeminiAiService Unit & Integration Tests', () => {
     assert.ok(!JSON.stringify(capturedBody).includes('cmVmZXJlbmNlLWltYWdl'));
   });
 
+  it('recovers from truncated scalp verification and reads the complete fallback answer', async () => {
+    const calls = [];
+    const service = new GeminiAiService({
+      apiKey: 'test-key',
+      model: 'primary',
+      fallbackModel: 'fallback',
+      logger: {},
+      fetchFn: async (url, options) => {
+        calls.push(new URL(url).pathname);
+        assert.ok(JSON.parse(options.body).generationConfig.maxOutputTokens > 600);
+        return Response.json({
+          candidates: [calls.length === 1
+            ? { finishReason: 'MAX_TOKENS' }
+            : {
+              finishReason: 'STOP',
+              content: { parts: [
+                { thought: true, text: 'Working through the input.' },
+                { text: '{"status":"hairDetected",' },
+                { text: '"is_hair":true}' },
+              ] },
+            }],
+        });
+      },
+    });
+
+    const result = await service.detectHairAndScalpImage({ imageBuffer: Buffer.from('test-image') });
+    assert.equal(result.status, 'hairDetected');
+    assert.match(result.source, /fallback/);
+    assert.deepEqual(calls, ['/v1beta/models/primary:generateContent', '/v1beta/models/fallback:generateContent']);
+  });
+
   it('should parse valid JSON returned from mocked Gemini API', async () => {
     const mockApiResponse = {
       candidates: [

@@ -877,10 +877,7 @@ If rejected due to low clarity:
             },
           ],
           generationConfig: {
-            temperature: 0.1,
-            topK: 20,
-            topP: 0.9,
-            maxOutputTokens: 600,
+            maxOutputTokens: 2048,
             responseMimeType: 'application/json',
           },
         }),
@@ -900,44 +897,49 @@ If rejected due to low clarity:
     try {
       let activeModel = this.model;
       let response = await callWithTransientRetry(activeModel);
-
-      if (!response.ok && response.status === 404 && this.fallbackModel && this.fallbackModel !== this.model) {
-        this.logger.warn?.(`Gemini model ${this.model} was unavailable (404); trying fallback model ${this.fallbackModel}.`);
+      let candidate = response.ok ? (await response.json())?.candidates?.[0] : undefined;
+      const shouldTryFallback = response.ok
+        ? candidate?.finishReason === 'MAX_TOKENS'
+        : [404, 429, 500, 502, 503, 504].includes(response.status);
+      if (shouldTryFallback && this.fallbackModel && this.fallbackModel !== this.model) {
+        this.logger.warn?.('Retrying scalp verification with fallback model.', {
+          status: response.status,
+          finishReason: candidate?.finishReason,
+        });
         activeModel = this.fallbackModel;
-        response = await callWithTransientRetry(activeModel);
+        response = await callGeminiModel(activeModel);
+        candidate = response.ok ? (await response.json())?.candidates?.[0] : undefined;
       }
 
-      clearTimeout(timeoutId);
-
       if (!response.ok) {
-        const errorText = await response.text().catch(() => '');
         this.logger.warn?.('Gemini scalp photo verification failed.', {
           reason: 'upstream_http_error',
           status: response.status,
-          error: errorText,
         });
-        return unavailableImageVerification(label, `Gemini HTTP ${response.status}: ${errorText.substring(0, 150)}`);
+        return unavailableImageVerification(label, `Scalp verification provider returned HTTP ${response.status}.`);
       }
 
-      const jsonResponse = await response.json();
-      const candidateText = jsonResponse?.candidates?.[0]?.content?.parts?.[0]?.text;
+      const candidateText = candidate?.content?.parts
+        ?.filter((part) => part.thought !== true && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('');
       const parsed = this._parseJsonCandidate(candidateText);
 
-      if (!parsed || typeof parsed !== 'object') {
+      if ((candidate?.finishReason && candidate.finishReason !== 'STOP') ||
+          !parsed || typeof parsed !== 'object') {
         this.logger.warn?.('Gemini scalp photo verification failed.', {
           reason: 'invalid_model_response',
-          candidateText,
+          finishReason: candidate?.finishReason,
         });
-        return unavailableImageVerification(label, `Model output invalid: ${String(candidateText).substring(0, 100)}`);
+        return unavailableImageVerification(label, 'The provider did not return a complete scalp verification.');
       }
 
       const allowedStatuses = new Set(['hairDetected', 'notHair', 'lowClarity']);
       if (!allowedStatuses.has(parsed.status)) {
         this.logger.warn?.('Gemini scalp photo verification failed.', {
           reason: 'unsupported_model_status',
-          status: parsed.status,
         });
-        return unavailableImageVerification(label, `Unsupported status from model: ${parsed.status}`);
+        return unavailableImageVerification(label, 'Unsupported status from verification provider.');
       }
       if (parsed.status === 'hairDetected' && parsed.is_hair !== true) {
         this.logger.warn?.('Gemini scalp photo verification failed.', {
@@ -968,12 +970,13 @@ If rejected due to low clarity:
       }
       return verifiedResult;
     } catch (err) {
-      clearTimeout(timeoutId);
       this.logger.warn?.('Gemini scalp photo verification failed.', {
         reason: controller.signal.aborted ? 'upstream_timeout' : 'upstream_request_error',
         errorName: err?.name || 'Error',
       });
-      return unavailableImageVerification(label, `Verification error: ${err?.message || err?.name}`);
+      return unavailableImageVerification(label);
+    } finally {
+      clearTimeout(timeoutId);
     }
     };
 
