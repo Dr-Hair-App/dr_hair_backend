@@ -72,6 +72,12 @@ export const publicReadPath = (request: Request): boolean => {
   return false;
 };
 
+export const shouldBypassEdgeCache = (request: Request): boolean => {
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.pathname !== "/api/v1/content/home") return false;
+  return /(?:^|,)\s*(?:no-cache|no-store)\b/i.test(request.headers.get("cache-control") || "");
+};
+
 export const createCacheKey = (request: Request): Request => {
   const url = new URL(request.url);
   const headers = new Headers(request.headers);
@@ -152,7 +158,7 @@ export default {
       return runWithExecutionContext(ctx, () => expressHandler.fetch!(request as any, requestEnv, ctx));
     };
 
-    if (!isPublicRead) return respond();
+    if (!isPublicRead || shouldBypassEdgeCache(request)) return respond();
 
     return (async () => {
       const cache = typeof caches !== "undefined" ? caches.default : null;

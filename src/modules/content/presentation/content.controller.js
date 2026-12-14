@@ -73,6 +73,13 @@ export class ContentController {
       const contentHash = sections.flatMap((section) => section.items.map((item) => `${section.id}:${item.id}`)).join('|');
       const etag = `W/\"home-${surface}-${active?.revision || 0}-${platform}-${locale}-${hashString(contentHash)}\"`;
       res.set('ETag', etag);
+      if (/(?:^|,)\s*(?:no-cache|no-store)\b/i.test(req.get('cache-control') || '')) {
+        res.set('Cache-Control', 'no-store');
+        res.set('CDN-Cache-Control', 'no-store');
+        res.set('Cloudflare-CDN-Cache-Control', 'no-store');
+        if (req.get('if-none-match') === etag) return res.status(304).end();
+        return sendSuccess(res, { data: { schema_version: 1, revision: Number(active?.revision || 0), platform, surface, locale, valid_until: validUntil, sections } });
+      }
       const ttl = validUntil ? Math.max(0, Math.min(15, Math.floor((Date.parse(validUntil) - now) / 1000))) : 15;
       res.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=0`);
       if (req.get('if-none-match') === etag) return res.status(304).end();

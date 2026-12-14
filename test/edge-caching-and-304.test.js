@@ -23,6 +23,12 @@ const publicReadPathFnSource = cloudflareIndexSource
   .replace(': Request', '')
   .replace(': boolean', '');
 
+const shouldBypassEdgeCacheFnSource = cloudflareIndexSource
+  .match(/export const shouldBypassEdgeCache = \([\s\S]*?\n\};/)[0]
+  .replace('export ', '')
+  .replace(': Request', '')
+  .replace(': boolean', '');
+
 const createCacheKeyFnSource = cloudflareIndexSource
   .match(/export const createCacheKey = \([\s\S]*?\n\};/)[0]
   .replace('export ', '')
@@ -33,12 +39,19 @@ const extractFn = new Function(
   'Request',
   'URL',
   'Headers',
-  `${prefixesMatch}\n${exactMatch}\n${publicReadPathFnSource}\n${createCacheKeyFnSource}\nreturn { publicReadPath, createCacheKey };`,
+  `${prefixesMatch}\n${exactMatch}\n${publicReadPathFnSource}\n${shouldBypassEdgeCacheFnSource}\n${createCacheKeyFnSource}\nreturn { publicReadPath, shouldBypassEdgeCache, createCacheKey };`,
 );
-const { publicReadPath, createCacheKey } = extractFn(Request, URL, Headers);
+const { publicReadPath, shouldBypassEdgeCache, createCacheKey } = extractFn(Request, URL, Headers);
 
 describe('Edge Caching & Cloudflare Worker Optimization', () => {
   describe('Task 1: publicReadPath and createCacheKey', () => {
+    it('bypasses edge caching for explicit no-cache requests to published home content', () => {
+      assert.equal(shouldBypassEdgeCache(new Request('https://api.drhairindia.com/api/v1/content/home', { headers: { 'Cache-Control': 'no-cache' } })), true);
+      assert.equal(shouldBypassEdgeCache(new Request('https://api.drhairindia.com/api/v1/content/home?platform=ios', { headers: { 'Cache-Control': 'no-store' } })), true);
+      assert.equal(shouldBypassEdgeCache(new Request('https://api.drhairindia.com/api/v1/products', { headers: { 'Cache-Control': 'no-cache' } })), false);
+      assert.equal(shouldBypassEdgeCache(new Request('https://api.drhairindia.com/api/v1/content/home', { method: 'POST', headers: { 'Cache-Control': 'no-cache' } })), false);
+    });
+
     it('matches all public catalog, content, videos, services, reviews, and config paths', () => {
       const publicPaths = [
         '/api/v1/categories',

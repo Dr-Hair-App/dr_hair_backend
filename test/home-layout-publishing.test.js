@@ -57,6 +57,23 @@ test('home layout draft rejects stale writes and public resolver validates reque
   reset();
 });
 
+test('home layout honors explicit no-cache requests and disables browser and CDN caching', async () => {
+  reset();
+  const repository = new HomeLayoutRepository();
+  const controller = new ContentController({ contentRepository: {}, homeLayoutRepository: repository });
+  await repository.publish('mobile_home', { sections: [], expectedActiveRevision: 0, idempotencyKey: 'home-cache-check-1' });
+  const res = response();
+  await controller.getPublishedHomeLayout({
+    query: { platform: 'web', surface: 'mobile_home', locale: 'en-IN' },
+    get: (name) => name === 'cache-control' ? 'no-cache' : '',
+  }, res, (error) => { throw error; });
+  assert.equal(res.body.data.revision, 1);
+  assert.equal(res.headers['Cache-Control'], 'no-store');
+  assert.equal(res.headers['CDN-Cache-Control'], 'no-store');
+  assert.equal(res.headers['Cloudflare-CDN-Cache-Control'], 'no-store');
+  reset();
+});
+
 test('publishing banners through the existing Admin content flow compiles a shared layout revision', async () => {
   reset();
   const layouts = new HomeLayoutRepository();
