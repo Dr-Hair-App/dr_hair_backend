@@ -1,3 +1,5 @@
+import { isDatabaseConnected } from '../../../shared/database/database.js';
+import { walletEnabled } from '../../rewards/WalletRepository.js';
 import { BadGatewayError, BadRequestError, ConflictError, NotFoundError } from '../../../shared/errors/index.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { sendSuccess } from '../../../shared/utils/response.js';
@@ -1144,6 +1146,11 @@ export class AppointmentController {
       const actor = patient?.patient_code || 'Patient';
 
       const billing = await this.getBillingConfig();
+      const walletRequested = req.body?.payment_method === 'Wallet';
+      if (walletRequested && (!walletEnabled() || !isDatabaseConnected())) {
+        throw new BadRequestError('Wallet payment is unavailable for this booking.');
+      }
+
       let isFirstAppointment = false;
       if (req.user?.id) {
         const list = await this.appointmentRepository.listByPatient(req.user.id);
@@ -1153,10 +1160,10 @@ export class AppointmentController {
       const isFirstAppointmentFree = billing.first_appointment_free && isFirstAppointment;
       const isOnlineRequired = billing.online_pay_enabled && !billing.pay_at_clinic_enabled && !isFirstAppointmentFree;
 
-      if (isOnlineRequired) {
+      if (isOnlineRequired && !walletRequested) {
         throw new BadRequestError('Online payment is required to book an appointment. Please complete checkout.');
       }
-      if (!billing.pay_at_clinic_enabled && !isFirstAppointmentFree) {
+      if (!billing.pay_at_clinic_enabled && !isFirstAppointmentFree && !walletRequested) {
         throw new BadRequestError('Pay at clinic is disabled by admin. Please complete online payment to book your appointment.');
       }
 
@@ -1166,10 +1173,15 @@ export class AppointmentController {
             ? Number(billing.consultation_fee)
             : 500);
 
-      const payment_method = isFirstAppointmentFree
-        ? 'Free First Consultation'
-        : String(req.body?.payment_method || 'Pay at clinic').trim();
-      const payment_status = isFirstAppointmentFree ? 'Waived' : 'Pending';
+      const walletPaid = walletRequested && !isFirstAppointmentFree;
+      if (walletPaid && (consultation_fee <= 0
+        || req.body.wallet_amount_paise !== Math.round(consultation_fee * 100))) {
+        throw new ConflictError('The appointment fee changed. Review the current fee and try again.');
+      }
+      const offlineMethod = String(req.body?.payment_method || 'Pay at clinic').trim();
+      const payment_method = isFirstAppointmentFree ? 'Free First Consultation'
+        : walletPaid ? 'Wallet' : offlineMethod;
+      const payment_status = isFirstAppointmentFree ? 'Waived' : walletPaid ? 'Paid' : 'Pending';
       const payment_transaction_id = null;
 
       const appointment = await this.appointmentRepository.create({
@@ -1287,6 +1299,7 @@ export class AppointmentController {
           cancellation_reason: cancellationReason,
           cancelled_by: appointment.patient_code || 'Patient',
           cancelled_at: new Date(),
+          ...(appointment.payment_method === 'Wallet' ? { payment_status: 'Refunded' } : {}),
         };
         event = { action: `cancelled by patient · Reason: ${cancellationReason}`, status: 'Cancelled', changed_by: appointment.patient_code || 'Patient' };
       } else if (action === 'reschedule') {
@@ -1339,6 +1352,9 @@ export class AppointmentController {
       const payment_method = req.body?.payment_method
         ? String(req.body.payment_method).trim().slice(0, 50)
         : (payment_status === 'Paid' ? 'Cash' : 'Pay at clinic');
+      if (payment_method.toLowerCase() === 'wallet') {
+        throw new BadRequestError('Wallet payment must be authorised by the patient through booking checkout.');
+      }
       if (onlineGatewayMethods.has(payment_method.toLowerCase())) {
         throw new BadRequestError('Clinic staff can record cash or offline payments only. Cashfree payments must be confirmed by the payment verification flow.');
       }
@@ -1482,6 +1498,13 @@ export class AppointmentController {
       } else if (!body.payment_status && !body.payment_method && body.consultation_fee == null) {
         throw new BadRequestError('Provide a valid appointment status, payment_status, or action=reschedule.');
       }
+
+      const paidByWallet = appointment.payment_method === 'Wallet';
+      if (String(body.payment_method || '').trim().toLowerCase() === 'wallet' ||
+          (paidByWallet && (body.payment_status || body.payment_method || body.consultation_fee != null))) {
+        throw new BadRequestError('Wallet payments and reversals are managed by the wallet ledger.');
+      }
+      if (paidByWallet && patch.status === 'Cancelled') patch.payment_status = 'Refunded';
 
       if (body.payment_status) {
         if (!['Pending', 'Paid', 'Refunded', 'Waived'].includes(body.payment_status)) {

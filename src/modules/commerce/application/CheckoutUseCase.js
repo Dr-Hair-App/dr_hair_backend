@@ -1,3 +1,5 @@
+import { walletBalance, walletEnabled } from '../../rewards/WalletRepository.js';
+import { getInviteeDiscount, isReferralGift } from '../../rewards/RewardsRepository.js';
 import { Order, OrderItem } from '../domain/Order.js';
 import { BadRequestError, NotFoundError, ConflictError } from '../../../shared/errors/index.js';
 import { calculateCouponDiscount } from '../domain/CouponRules.js';
@@ -33,6 +35,7 @@ export class CheckoutUseCase {
     shippingAddress,
     couponCode = null,
     paymentGateway = 'cod',
+    useWallet = false,
     shippingQuoteId = null,
     idempotencyKey = null,
     actor = null,
@@ -45,10 +48,17 @@ export class CheckoutUseCase {
       throw new BadRequestError('Unsupported payment method');
     }
 
+    if (useWallet && (!walletEnabled() || paymentGateway !== 'cashfree')) {
+      throw new BadRequestError('Wallet balance is available with Cashfree in testing.');
+    }
+
     // 1. Idempotency Check
     if (idempotencyKey) {
       const existing = await this.orderRepository.findByIdempotencyKey(idempotencyKey, cleanUserId);
       if (existing) {
+        if (existing.fulfillment.status === 'Cancelled') {
+          throw new ConflictError('This order was cancelled. Start a new checkout.');
+        }
         // Return existing order without re-charging or re-reserving stock
         if (existing.payment.payment_status === 'Paid') {
           return { order: existing, paymentIntent: null, idempotentReplay: true };
@@ -74,7 +84,11 @@ export class CheckoutUseCase {
           : null;
         if (intent?.intentId && !existing.payment.payment_intent_id) {
           const updatedOrder = await this.orderRepository.update(existing.order_id, {
-            payment: { payment_intent_id: intent.intentId },
+            payment: {
+              payment_intent_id: intent.intentId,
+              payment_session_id: intent.payment_session_id,
+              gateway_environment: intent.environment || 'TEST',
+            },
           });
           return { order: updatedOrder, paymentIntent: intent, idempotentReplay: true };
         }
@@ -194,7 +208,7 @@ export class CheckoutUseCase {
     const cleanCoupon = couponCode ? String(couponCode).trim().toUpperCase() : null;
     if (cleanCoupon) {
       if (!this.couponRepository) throw new BadRequestError('Coupon service is not configured.');
-      const coupon = await this.couponRepository.findByCode(cleanCoupon);
+      const coupon = await this.couponRepository.findByCode(cleanCoupon, cleanUserId);
       const priorOrders = await this.orderRepository.listByUserId(cleanUserId, { page: 1, limit: 1 });
       discount = calculateCouponDiscount(coupon, {
         subtotal,
@@ -226,7 +240,17 @@ export class CheckoutUseCase {
     }
     const deliveryFee = shippingQuote.shipping_fee;
     const tax = 0; // Included in MRP in India
-    const total = Math.max(0, subtotal - discount + deliveryFee + tax);
+    const inviteeDiscount = paymentGateway === 'cashfree'
+      ? await getInviteeDiscount(cleanUserId, subtotal - discount)
+      : 0;
+    const grossPaise = Math.max(0, Math.round((subtotal - discount - inviteeDiscount + deliveryFee + tax) * 100));
+    // The split leaves a payable Cashfree amount so the existing checkout can
+    // verify payment, create shipments and handle provider refunds.
+    const walletPaise = useWallet
+      ? Math.max(0, Math.min(await walletBalance(cleanUserId), grossPaise - 100))
+      : 0;
+    if (useWallet && !walletPaise) throw new ConflictError('Wallet balance is unavailable for this checkout.');
+    const total = (grossPaise - walletPaise) / 100;
 
     // 5. Generate Order ID
     const datePrefix = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -252,6 +276,8 @@ export class CheckoutUseCase {
         subtotal,
         discount,
         coupon_code: validatedCoupon,
+        invitee_discount: inviteeDiscount,
+        wallet_paise: walletPaise,
         delivery_fee: deliveryFee,
         tax,
         total,
@@ -280,7 +306,20 @@ export class CheckoutUseCase {
     });
 
     // 8. Persist Order
-    const savedOrder = await this.orderRepository.create(order);
+    let savedOrder;
+    try {
+      savedOrder = await this.orderRepository.create(order);
+    } catch (error) {
+      await this.inventoryRepository.releaseStock(order.items, order.order_id);
+      const message = String(error?.message);
+      if (/idx_orders_referral_reward|REFERRAL_GIFT_UNAVAILABLE/.test(message)) {
+        throw new ConflictError('This gift is no longer available. Refresh your wallet and try again.');
+      }
+      if (/WALLET_BALANCE_CHANGED|orders_invitee_discount_once/.test(message)) {
+        throw new ConflictError('Wallet or referral credit changed. Refresh checkout and try again.');
+      }
+      throw error;
+    }
 
     // 9. Create the provider order before clearing the cart so a setup or
     // provider error leaves the shopper's cart available for another attempt.
@@ -315,7 +354,7 @@ export class CheckoutUseCase {
         })
       : savedOrder;
 
-    if (validatedCoupon && !(await this.couponRepository.consumeUsage(validatedCoupon))) {
+    if (validatedCoupon && !isReferralGift(validatedCoupon) && !(await this.couponRepository.consumeUsage(validatedCoupon))) {
       await this.inventoryRepository.releaseStock(savedOrder.items, savedOrder.order_id);
       await this.orderRepository.update(savedOrder.order_id, {
         fulfillment: {

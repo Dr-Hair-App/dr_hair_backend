@@ -35,3 +35,9 @@ Set secrets only in the intended Worker environment with Wrangler or the Cloudfl
 The OpenAPI contract is in [`docs/openapi.yaml`](docs/openapi.yaml). Swagger UI is served at `/api/docs`. Route groups include `/api/v1/auth`, `/api/v1/users`, `/api/v1/hair-tests`, `/api/v1/treatments`, `/api/v1/products`, `/api/v1/commerce`, `/api/v1/appointments`, `/api/v1/media`, `/api/v1/videos`, and `/api/v1/admin`.
 
 Cloudflare bindings and the production-only deployment flow are documented in [`docs/CLOUDFLARE_MIGRATION.md`](docs/CLOUDFLARE_MIGRATION.md). Local code edits do not change live resources until the production deploy command is run.
+
+## Referral gifts
+
+Apply migration `0015_referral_rewards.sql` with the other D1 migrations before enabling the Flutter screens. The testing Worker offers a ₹100 store gift after a referred patient's verified Cashfree sandbox order of at least ₹500 is delivered. Set `REFERRAL_REWARD_INR` and `REFERRAL_MIN_ORDER_INR` to configure new referrals. Each gift retains the amounts set when the referral was applied. Patients apply the gift code in their cart, and checkout verifies ownership and reserves the gift against one order at a time.
+
+The production Worker currently supports only Cashfree sandbox payments. New production referrals stay closed with sandbox payments so test transactions cannot earn real store gifts. Referral gift balances represent store discounts. Migration 0016 adds a separate paid wallet ledger for testing/staging with Cashfree TEST. It supports split Cashfree payments for product orders (at least ₹1 through Cashfree) and full wallet payments for patient-initiated in-clinic bookings. Failed or cancelled product orders release wallet funds when the order is cancelled, and a full processed refund or booking cancellation reverses the wallet debit.

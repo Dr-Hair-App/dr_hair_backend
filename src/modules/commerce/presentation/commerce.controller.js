@@ -1,3 +1,4 @@
+import { reconcileTopup, recordTopupRefund } from '../../rewards/WalletRepository.js';
 import { sendSuccess, sendCreated } from '../../../shared/utils/response.js';
 import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../../../shared/errors/index.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -292,6 +293,7 @@ export class CommerceController {
         shippingAddress: req.body.shipping_address || req.body.shippingAddress || null,
         couponCode: req.body.coupon_code || req.body.couponCode || null,
         paymentGateway: req.body.payment_gateway || req.body.paymentGateway || 'cod',
+        useWallet: req.body.use_wallet === true,
         shippingQuoteId,
         idempotencyKey,
         actor: { id: userId, type: 'patient' },
@@ -418,7 +420,7 @@ export class CommerceController {
         const payload = req.body;
         const event = String(payload?.type || '').trim();
         const data = payload?.data || {};
-        const orderId = String(data?.order?.order_id || '').trim();
+        const orderId = String(data?.order?.order_id || data?.refund?.order_id || '').trim();
         const payment = data?.payment || {};
         if (!event || !orderId) throw new BadRequestError('Invalid Cashfree webhook payload');
 
@@ -435,7 +437,13 @@ export class CommerceController {
           claimed = true;
         }
         try {
-          if (event === 'PAYMENT_SUCCESS_WEBHOOK' && !orderId.startsWith('APT-')) {
+          if (orderId.startsWith('WT-')) {
+            if (event === 'PAYMENT_SUCCESS_WEBHOOK') {
+              await reconcileTopup({ id: orderId, gateway: this.paymentGatewayService, paymentId: String(payment.cf_payment_id || '') });
+            } else if (event === 'REFUND_STATUS_WEBHOOK') {
+              await recordTopupRefund(orderId, data.refund);
+            }
+          } else if (event === 'PAYMENT_SUCCESS_WEBHOOK' && !orderId.startsWith('APT-')) {
             const before = await this.orderRepository?.findById?.(orderId);
             const settled = await this.verifyPaymentUseCase.execute({
               orderId,

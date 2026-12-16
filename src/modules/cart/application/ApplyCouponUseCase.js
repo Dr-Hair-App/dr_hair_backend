@@ -16,7 +16,7 @@ export class ApplyCouponUseCase {
     const cart = await this.cartRepository.getCart(userId);
 
     if (this.couponRepository) {
-      const dynamicCoupon = await this.couponRepository.findByCode(cleanCode);
+      const dynamicCoupon = await this.couponRepository.findByCode(cleanCode, userId);
       const discount = calculateCouponDiscount(dynamicCoupon, {
         subtotal: cart.subtotal,
         items: cart.items,

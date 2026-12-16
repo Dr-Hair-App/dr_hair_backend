@@ -1,3 +1,4 @@
+import { findReferralGift, isReferralGift } from '../../rewards/RewardsRepository.js';
 import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { CouponModel } from '../../../shared/database/models.js';
 import { store } from '../../../shared/database/store.js';
@@ -47,9 +48,10 @@ export class CouponRepository {
     };
   }
 
-  async findByCode(code) {
+  async findByCode(code, userId) {
     const cleanCode = String(code || '').trim().toUpperCase();
     if (!cleanCode) return null;
+    if (isReferralGift(cleanCode)) return findReferralGift(cleanCode, userId);
 
     if (isDatabaseConnected()) {
       const doc = await CouponModel.findOne({ code: cleanCode }).lean();
@@ -111,6 +113,7 @@ export class CouponRepository {
       throw new BadRequestError('Coupon code is required.');
     }
 
+    if (isReferralGift(cleanCode)) throw new BadRequestError('This coupon prefix is reserved.');
     const existing = await this.findByCode(cleanCode);
     if (existing) {
       throw new ConflictError(`Coupon code ${cleanCode} already exists.`);

@@ -1,3 +1,4 @@
+import { applyD1Migration } from './helpers/d1-migrations.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
@@ -18,7 +19,7 @@ test('a multipart progress check-in is saved through actual upload middleware', 
     const bucket = await runtime.getR2Bucket('MEDIA');
     for (const migration of (await readdir(new URL('../migrations/', import.meta.url))).filter((name) => name.endsWith('.sql')).sort()) {
       const sql = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
-      for (const statement of sql.replace(/^\s*--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean)) await db.prepare(statement).run();
+      await applyD1Migration(db, sql);
     }
     setStorageBindings({ DRHAIR_DEPLOYMENT_ENV: 'testing', R2_MEDIA_BUCKET: bucket });
     const controller = new PatientClinicalController({ progressCheckInRepository: new ProgressCheckInRepository(), imageStorage: new R2ImageStorage() });

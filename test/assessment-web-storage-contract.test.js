@@ -1,3 +1,4 @@
+import { applyD1Migration } from './helpers/d1-migrations.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Miniflare } from 'miniflare';
@@ -19,8 +20,7 @@ test('five verified asset URLs can be submitted and retried by their owner', asy
     const migrations = (await readdir(new URL('../migrations/', import.meta.url))).filter((name) => name.endsWith('.sql')).sort();
     for (const migration of migrations) {
       const sql = await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8');
-      const statements = sql.replace(/^\s*--.*$/gm, '').split(';').map((item) => item.trim()).filter(Boolean);
-      for (const statement of statements) await db.prepare(statement).run();
+      await applyD1Migration(db, sql);
     }
     setStorageBindings({ DRHAIR_DEPLOYMENT_ENV: 'testing', R2_MEDIA_BUCKET: bucket });
     await runWithDatabaseBinding(db, async () => {

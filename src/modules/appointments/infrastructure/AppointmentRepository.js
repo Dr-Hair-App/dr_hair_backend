@@ -38,6 +38,9 @@ export class AppointmentRepository {
       try {
         return plain(await AppointmentModel.create(record));
       } catch (error) {
+        if (String(error?.message).includes('WALLET_BALANCE_CHANGED')) {
+          throw new ConflictError('Wallet balance is insufficient for this appointment.');
+        }
         if (error?.code === 11000 && error?.keyPattern?.payment_transaction_id) {
           throw new ConflictError('This online payment has already been used for an appointment.');
         }

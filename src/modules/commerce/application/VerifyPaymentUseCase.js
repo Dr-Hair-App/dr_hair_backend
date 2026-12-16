@@ -93,6 +93,10 @@ export class VerifyPaymentUseCase {
 
     const receipt = `drh_late_${createHash('sha256').update(`${order.order_id}:${paymentId}`).digest('hex').slice(0, 28)}`;
     const refund = await this.paymentGatewayService.refundCapturedPayment({
+      ...(this.paymentGatewayService.provider === 'cashfree' ? {
+        orderId: order.payment.payment_intent_id || order.order_id,
+        refundId: receipt,
+      } : {}),
       paymentId,
       amount: total,
       reason: `Late capture after cancellation for ${order.order_id}`,

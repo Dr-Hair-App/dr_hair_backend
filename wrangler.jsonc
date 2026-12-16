@@ -99,6 +99,8 @@
         "DRHAIR_DEPLOYMENT_ENV": "testing",
         "SHIPROCKET_TEST_MODE": "true",
         "CASHFREE_ENV": "TEST",
+        "REFERRAL_REWARD_INR": "100",
+        "REFERRAL_MIN_ORDER_INR": "500",
         "SHIPROCKET_STAGING_MODE": "mock",
         "SHIPROCKET_STAGING_PICKUP_NAME": "Dr Hair Testing",
         "SHIPROCKET_STAGING_PICKUP_PIN": "110001",

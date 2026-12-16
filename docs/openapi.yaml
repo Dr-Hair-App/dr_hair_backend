@@ -1312,8 +1312,8 @@ paths:
                             items: { type: object }
     post:
       tags: [Appointments]
-      summary: Book an in-clinic appointment with pay-at-clinic details
-      description: Books a pending appointment for payment at the clinic. Online payments use the create-payment-intent and verify-and-book routes.
+      summary: Book an in-clinic appointment with pay-at-clinic or sandbox wallet
+      description: Books a pending pay-at-clinic appointment or atomically debits sandbox wallet funds for a wallet booking. Online Cashfree appointments use create-payment-intent and verify-and-book.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1326,7 +1326,8 @@ paths:
                 starts_at: { type: string, format: date-time, example: '2026-11-10T10:30:00+05:30' }
                 reason: { type: string, example: 'Hair loss consultation & trichoscopy' }
                 consultation_fee: { type: number, default: 500, example: 500 }
-                payment_method: { type: string, enum: [Pay at clinic, UPI, Card, Netbanking], example: 'Pay at clinic' }
+                payment_method: { type: string, enum: [Pay at clinic, UPI, Card, Netbanking, Wallet], example: 'Pay at clinic' }
+                wallet_amount_paise: { type: integer, description: Expected fee in paise when payment_method is Wallet. Backend verifies the fee. }
                 payment_status: { type: string, enum: [Pending], default: Pending, example: Pending }
       responses:
         '201': { $ref: '#/components/responses/Success' }
@@ -2019,6 +2020,123 @@ paths:
         '200': { $ref: '#/components/responses/Success' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/patient/rewards:
+    get:
+      tags: [Commerce]
+      summary: Get the signed-in patient's referral code and store gift balance
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: offset
+          in: query
+          description: Skip this many activity entries. Each page contains up to 25.
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200': { $ref: '#/components/responses/RewardsSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/patient/rewards/wallet:
+    get:
+      tags: [Commerce]
+      summary: Get sandbox wallet balance and transaction history
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: direction, in: query, schema: { type: string, enum: [all, credit, debit], default: all } }
+      responses:
+        '200':
+          description: Wallet availability, balance, top-up limits and presets in paise, pending top-ups and paginated ledger entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      balance_paise: { type: integer }
+                      minimum_paise: { type: integer }
+                      maximum_paise: { type: integer }
+                      presets_paise: { type: array, items: { type: integer } }
+                      activity:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            reference: { type: string }
+                            amount_paise: { type: integer }
+                            kind: { type: string, enum: [topup, purchase, booking, reversal, topup_refund] }
+                            created_at: { type: string }
+                      pending: { type: array, items: { type: object } }
+                      next_offset: { type: integer, nullable: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/patient/rewards/wallet/topups:
+    post:
+      tags: [Commerce]
+      summary: Create an idempotent Cashfree sandbox top-up session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_paise]
+              properties:
+                amount_paise: { type: integer, minimum: 10000, maximum: 2500000, multipleOf: 100 }
+      responses:
+        '200': { description: Top-up ID and Cashfree sandbox session under data. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Idempotency key already used for a different amount or closed top-up. }
+        '503': { description: Sandbox wallet unavailable. }
+
+  /api/v1/patient/rewards/wallet/topups/{id}/reconcile:
+    post:
+      tags: [Commerce]
+      summary: Verify a top-up against Cashfree and credit it once
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Current top-up status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      status: { type: string, enum: [pending, credited, expired] }
+                      amount_paise: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/patient/rewards/referral:
+    post:
+      tags: [Commerce]
+      summary: Apply one friend's referral code before placing an order
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: DH-1234567890ABCDEF }
+      responses:
+        '200': { $ref: '#/components/responses/RewardsSummary' }
+        '400': { description: Invalid referral code or self referral }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: Referrals are closed, another code was applied, or an order already exists }
 
   /api/v1/patient/orders:
     get:
@@ -4719,6 +4837,10 @@ components:
           minItems: 1
           items: { $ref: '#/components/schemas/CheckoutItem' }
         coupon_code: { type: string }
+        use_wallet:
+          type: boolean
+          default: false
+          description: Testing only. Apply available wallet balance and collect the remaining amount through Cashfree, with a minimum Cashfree charge of INR 1.
         payment_gateway: { type: string, enum: [cod, cashfree], default: cod }
     CheckoutItem:
       type: object
@@ -4770,6 +4892,37 @@ components:
         notes: { type: string, maxLength: 500 }
         idempotency_key: { type: string, minLength: 1, maxLength: 128 }
   responses:
+    RewardsSummary:
+      description: Private rewards summary. A gift code is visible only to its owner while available.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, data]
+            properties:
+              status: { type: string, enum: [success] }
+              data:
+                type: object
+                properties:
+                  currency: { type: string, enum: [INR] }
+                  enabled: { type: boolean }
+                  code: { type: string, nullable: true }
+                  has_applied_code: { type: boolean }
+                  reward_amount: { type: integer, minimum: 0 }
+                  minimum_order: { type: integer, minimum: 0 }
+                  available_balance: { type: integer, minimum: 0 }
+                  total_referrals: { type: integer, minimum: 0 }
+                  activity:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        amount: { type: integer }
+                        minimum_order: { type: integer }
+                        status: { type: string, enum: [pending, available, used] }
+                        claimed_at: { type: string, format: date-time }
+                        gift_code: { type: string, nullable: true }
+
     Success:
       description: Request completed successfully
       content:

@@ -134,6 +134,8 @@ export class Order {
       subtotal,
       discount,
       coupon_code,
+      ...(Number(pricing.invitee_discount) > 0 ? { invitee_discount: Number(pricing.invitee_discount) } : {}),
+      ...(Number(pricing.wallet_paise) > 0 ? { wallet_paise: Number(pricing.wallet_paise) } : {}),
       delivery_fee,
       tax,
       total,

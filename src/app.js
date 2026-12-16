@@ -1,3 +1,4 @@
+import { createRewardsRouter } from './modules/rewards/rewards.routes.js';
 import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
@@ -244,6 +245,7 @@ export const createApp = (overrides = {}) => {
   app.get('/api/v1/commerce/coupons', cacheControl({ maxAge: 60, sMaxAge: 180, staleWhileRevalidate: 360 }), (req, res, next) => container.controllers.commerceController.listCoupons(req, res, next));
   app.use('/api/v1/commerce', container.routers.commerceRouter);
   app.use('/api/v1/patient/addresses', container.routers.patientAddressRouter);
+  app.use('/api/v1/patient/rewards', createRewardsRouter(container.services.cashfreePaymentGatewayService));
   app.use('/api/v1/patient/orders', container.routers.patientOrderRouter);
   app.use('/api/v1/admin/orders', container.routers.adminOrderRouter);
   app.use('/api/v1/admin/coupons', container.routers.adminCouponRouter);
