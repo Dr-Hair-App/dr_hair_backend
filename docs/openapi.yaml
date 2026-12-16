@@ -4088,8 +4088,46 @@ paths:
                     startsAt: { type: string, description: ISO date or timestamp when the content becomes visible. }
                     endsAt: { type: string, description: ISO date or exclusive timestamp when the content stops being visible. }
                     bannerPlacement: { type: string, enum: ['Home hero', 'Home card'] }
-                    ctaText: { type: string }
+                    category: { type: string, description: Primary badge label (clients read metadata.badge || metadata.category). }
+                    badge: { type: string, description: Optional badge label override. }
+                    ctaText: { type: string, description: Primary call-to-action button label. }
+                    featuredOfferCode: { type: string, description: Optional attached coupon/offer code. }
+                    backgroundColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', description: Primary or gradient-start 6-digit hex color. }
+                    backgroundType: { type: string, enum: [solid, linear, radial], default: solid }
+                    backgroundColorEnd: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', description: Gradient-end 6-digit hex color. }
+                    gradientAngle: { type: number, minimum: 0, maximum: 360, description: CSS clockwise linear-gradient angle in degrees. }
+                    gradientStopStart: { type: number, minimum: 0, maximum: 100, description: Gradient start color stop percentage. }
+                    gradientStopEnd: { type: number, minimum: 0, maximum: 100, description: Gradient end color stop percentage. }
+                    gradientCenterX: { type: number, minimum: 0, maximum: 100, description: Radial gradient horizontal center percentage. }
+                    gradientCenterY: { type: number, minimum: 0, maximum: 100, description: Radial gradient vertical center percentage. }
+                    contentAlignment: { type: string, enum: [left, center, right], default: left }
+                    ctaPosition: { type: string, enum: [below_text, bottom_left, bottom_center, bottom_right, custom], default: below_text }
+                    richTextTitle: { type: boolean, default: false }
+                    titleColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
                     titleAccentText: { type: string }
+                    titleAccentColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+                    subtitleColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+                    badgeColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+                    badgeTextColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+                    ctaColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+                    ctaTextColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+                    secondaryCtaLabel: { type: string, description: Optional secondary CTA label for web hero/card banners. }
+                    secondaryActionUrl: { type: string, description: Optional secondary CTA destination route or URL. }
+                    heightPercent: { type: number, minimum: 18, maximum: 52, description: Banner frame height percentage relative to viewport. }
+                    mediaAssets:
+                      oneOf:
+                        - $ref: '#/components/schemas/AdminMediaAssets'
+                        - type: 'null'
+                    layers:
+                      type: object
+                      additionalProperties: true
+                      description: Percentage-based SDUI layer geometry, z-index, and visibility configuration.
+                      properties:
+                        image: { $ref: '#/components/schemas/AdminBannerImageLayer' }
+                        badge: { $ref: '#/components/schemas/AdminBannerLayer' }
+                        title: { $ref: '#/components/schemas/AdminBannerLayer' }
+                        subtitle: { $ref: '#/components/schemas/AdminBannerLayer' }
+                        cta: { $ref: '#/components/schemas/AdminBannerLayer' }
                 patient_consent_confirmed: { type: boolean, description: Required to publish patient stories. }
           multipart/form-data:
             schema:
@@ -4284,7 +4322,7 @@ paths:
                 actionUrl: { type: string, maxLength: 2048 }
                 placement: { type: string, enum: [home, reels, care, explore, all] }
                 sortOrder: { type: integer }
-                metadata: { type: object, additionalProperties: true }
+                metadata: { $ref: '#/components/schemas/AdminContentMetadata' }
           multipart/form-data:
             schema:
               type: object
@@ -4454,6 +4492,7 @@ components:
             required: [id]
             properties:
               id: { type: string }
+              metadata: { $ref: '#/components/schemas/AdminContentMetadata' }
             additionalProperties: true
     SuccessEnvelope:
       type: object
@@ -4935,6 +4974,79 @@ components:
           type: array
           items: { $ref: '#/components/schemas/AdminMediaAssetMetadata' }
         processingStatus: { type: string, description: Outcome for the selected current asset. }
+    AdminBannerLayer:
+      type: object
+      additionalProperties: true
+      properties:
+        x: { type: number, minimum: 0, maximum: 100 }
+        y: { type: number, minimum: 0, maximum: 100 }
+        width: { type: number, minimum: 0, maximum: 100 }
+        height: { type: number, minimum: 0, maximum: 100 }
+        z: { type: number, minimum: 0, maximum: 100 }
+        visible: { type: boolean }
+    AdminBannerImageLayer:
+      type: object
+      additionalProperties: true
+      properties:
+        x: { type: number, minimum: -100, maximum: 100 }
+        y: { type: number, minimum: -100, maximum: 100 }
+        width: { type: number, minimum: 0, maximum: 200 }
+        height: { type: number, minimum: 0, maximum: 200 }
+        z: { type: number, minimum: 0, maximum: 100 }
+        visible: { type: boolean }
+        fit: { type: string, enum: [cover, contain] }
+    AdminContentMetadata:
+      type: object
+      additionalProperties: true
+      description: Banner presentation and mobile home-screen SDUI layout metadata. Date-only endsAt values include that whole date; timestamps are exclusive.
+      properties:
+        platforms:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string, enum: [web, android, ios] }
+        startsAt: { type: string, description: ISO date or timestamp when the content becomes visible. }
+        endsAt: { type: string, description: ISO date or exclusive timestamp when the content stops being visible. }
+        bannerPlacement: { type: string, enum: ['Home hero', 'Home card'] }
+        category: { type: string, description: Primary badge label (clients read metadata.badge || metadata.category). }
+        badge: { type: string, description: Optional badge label override. }
+        ctaText: { type: string, description: Primary call-to-action button label. }
+        featuredOfferCode: { type: string, description: Optional attached coupon/offer code. }
+        backgroundColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        backgroundType: { type: string, enum: [solid, linear, radial], default: solid }
+        backgroundColorEnd: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        gradientAngle: { type: number, minimum: 0, maximum: 360 }
+        gradientStopStart: { type: number, minimum: 0, maximum: 100 }
+        gradientStopEnd: { type: number, minimum: 0, maximum: 100 }
+        gradientCenterX: { type: number, minimum: 0, maximum: 100 }
+        gradientCenterY: { type: number, minimum: 0, maximum: 100 }
+        contentAlignment: { type: string, enum: [left, center, right], default: left }
+        ctaPosition: { type: string, enum: [below_text, bottom_left, bottom_center, bottom_right, custom], default: below_text }
+        richTextTitle: { type: boolean, default: false }
+        titleColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        titleAccentText: { type: string }
+        titleAccentColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        subtitleColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        badgeColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        badgeTextColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        ctaColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        ctaTextColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        secondaryCtaLabel: { type: string }
+        secondaryActionUrl: { type: string }
+        heightPercent: { type: number, minimum: 18, maximum: 52 }
+        mediaAssets:
+          oneOf:
+            - $ref: '#/components/schemas/AdminMediaAssets'
+            - type: 'null'
+        layers:
+          type: object
+          additionalProperties: true
+          properties:
+            image: { $ref: '#/components/schemas/AdminBannerImageLayer' }
+            badge: { $ref: '#/components/schemas/AdminBannerLayer' }
+            title: { $ref: '#/components/schemas/AdminBannerLayer' }
+            subtitle: { $ref: '#/components/schemas/AdminBannerLayer' }
+            cta: { $ref: '#/components/schemas/AdminBannerLayer' }
     AdminReviewCreateRequest:
       type: object
       additionalProperties: false

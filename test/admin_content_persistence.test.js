@@ -8,9 +8,10 @@ process.env.NODE_ENV = 'test';
 process.env.DRHAIR_DEPLOYMENT_ENV = '';
 process.env.JWT_SECRET ||= `admin-content-test-${randomUUID()}-only-local`;
 
-const [{ createApp }, { TokenService }] = await Promise.all([
+const [{ createApp }, { TokenService }, { createAdminContentSchema }] = await Promise.all([
   import('../src/app.js'),
   import('../src/shared/utils/token.service.js'),
+  import('../src/shared/validators/admin-content.validator.js'),
 ]);
 
 const { app, container } = createApp();
@@ -203,6 +204,256 @@ describe('Admin content persistence and permissions', () => {
       method: 'DELETE',
     });
     assert.equal(deleted.response.status, 200);
+  });
+
+  it('persists full SDUI banner metadata across create, update, sync, and content/home round-trips', async () => {
+    const fullSduiMetadata = {
+      category: 'Clinical Care',
+      badge: 'Doctor Led',
+      ctaText: 'Book Assessment',
+      bannerPlacement: 'Home hero',
+      platforms: ['web', 'android', 'ios'],
+      featuredOfferCode: 'HAIR15',
+      startsAt: '',
+      endsAt: '',
+      backgroundColor: '#fff7ed',
+      backgroundType: 'linear',
+      backgroundColorEnd: '#fde68a',
+      gradientAngle: 135,
+      gradientStopStart: 10,
+      gradientStopEnd: 95,
+      gradientCenterX: 50,
+      gradientCenterY: 50,
+      contentAlignment: 'center',
+      ctaPosition: 'bottom_center',
+      richTextTitle: true,
+      titleColor: '#19375e',
+      titleAccentText: 'regrowth',
+      titleAccentColor: '#0b8980',
+      subtitleColor: '#465a70',
+      badgeColor: '#ffffff',
+      badgeTextColor: '#1d5661',
+      ctaColor: '#1a365d',
+      ctaTextColor: '#ffffff',
+      secondaryCtaLabel: 'Explore Kits',
+      secondaryActionUrl: '/products',
+      heightPercent: 38,
+      mediaAssets: null,
+      layers: {
+        image: { x: -12, y: 15, width: 115, height: 85, z: 0, visible: true, fit: 'contain' },
+        badge: { x: 8, y: 12, width: 42, height: 12, z: 2, visible: true },
+        title: { x: 8, y: 30, width: 48, height: 24, z: 3, visible: true },
+        subtitle: { x: 8, y: 56, width: 48, height: 14, z: 4, visible: true },
+        cta: { x: 8, y: 74, width: 44, height: 16, z: 5, visible: true },
+      },
+    };
+
+    const created = await api('/admin/content', {
+      actor: 'publisher',
+      method: 'POST',
+      body: {
+        type: 'banner',
+        title: 'Personalized regrowth plan',
+        subtitle: 'Tailored by dermatologists',
+        imageUrl: 'https://example.test/sdui-hero.webp',
+        actionUrl: '/assessment',
+        placement: 'home',
+        sortOrder: 5,
+        status: 'published',
+        metadata: fullSduiMetadata,
+      },
+    });
+    assert.equal(created.response.status, 201);
+    const id = created.payload.data.id;
+    assert.deepEqual(created.payload.data.metadata, fullSduiMetadata);
+
+    const adminList = await api('/admin/content?type=banner&status=published', { actor: 'publisher' });
+    assert.equal(adminList.response.status, 200);
+    const listedItem = adminList.payload.data.items.find((item) => item.id === id);
+    assert.ok(listedItem);
+    assert.deepEqual(listedItem.metadata, fullSduiMetadata);
+
+    for (const [platform, surface] of [['web', 'marketing_home'], ['android', 'mobile_home'], ['ios', 'mobile_home']]) {
+      const home = await api(`/content/home?platform=${platform}&surface=${surface}&locale=en-IN`);
+      assert.equal(home.response.status, 200);
+      const heroSection = home.payload.data.sections.find((section) => section.id === 'home-banners');
+      assert.ok(heroSection, `expected home-banners section for ${platform}`);
+      const syncedBanner = heroSection.items.find((item) => item.id === id);
+      assert.ok(syncedBanner, `expected banner ${id} in ${surface} for ${platform}`);
+      assert.deepEqual(syncedBanner.metadata, fullSduiMetadata);
+    }
+
+    const updatedSduiMetadata = {
+      ...fullSduiMetadata,
+      bannerPlacement: 'Home card',
+      backgroundType: 'radial',
+      gradientCenterX: 25,
+      gradientCenterY: 75,
+      gradientAngle: 0,
+      contentAlignment: 'right',
+      ctaPosition: 'custom',
+      heightPercent: 28,
+      layers: {
+        ...fullSduiMetadata.layers,
+        image: { x: 0, y: 0, width: 100, height: 100, z: 0, visible: true, fit: 'cover' },
+        subtitle: { x: 10, y: 60, width: 80, height: 16, z: 4, visible: false },
+      },
+    };
+
+    const updated = await api(`/admin/content/${encodeURIComponent(id)}`, {
+      actor: 'publisher',
+      method: 'PUT',
+      body: {
+        title: 'Personalized regrowth card',
+        sortOrder: 12,
+        metadata: updatedSduiMetadata,
+      },
+    });
+    assert.equal(updated.response.status, 200);
+    assert.deepEqual(updated.payload.data.metadata, updatedSduiMetadata);
+
+    const homeAfterUpdate = await api('/content/home?platform=web&surface=marketing_home&locale=en-IN');
+    assert.equal(homeAfterUpdate.response.status, 200);
+    const cardsSection = homeAfterUpdate.payload.data.sections.find((section) => section.id === 'home-cards');
+    const heroSectionAfter = homeAfterUpdate.payload.data.sections.find((section) => section.id === 'home-banners');
+    assert.equal(heroSectionAfter?.items?.some((item) => item.id === id) ?? false, false);
+    const syncedCard = cardsSection?.items?.find((item) => item.id === id);
+    assert.ok(syncedCard, 'updated banner should move to home-cards section');
+    assert.deepEqual(syncedCard.metadata, updatedSduiMetadata);
+
+    const deleted = await api(`/admin/content/${encodeURIComponent(id)}`, {
+      actor: 'publisher',
+      method: 'DELETE',
+    });
+    assert.equal(deleted.response.status, 200);
+  });
+
+  it('keeps null, empty-string, and legacy banner metadata payloads backward-compatible', async () => {
+    const legacyPayload = {
+      type: 'banner',
+      title: 'Legacy partial banner',
+      imageUrl: 'https://example.test/legacy-banner.webp',
+      status: 'draft',
+      metadata: {
+        backgroundColor: null,
+        backgroundColorEnd: '',
+        backgroundType: null,
+        contentAlignment: '',
+        ctaPosition: null,
+        bannerPlacement: '',
+        gradientAngle: null,
+        gradientStopStart: '',
+        gradientStopEnd: null,
+        gradientCenterX: '',
+        gradientCenterY: null,
+        heightPercent: '',
+        titleColor: '',
+        titleAccentColor: null,
+        subtitleColor: '',
+        badgeColor: null,
+        badgeTextColor: '',
+        ctaColor: null,
+        ctaTextColor: '',
+        startsAt: null,
+        endsAt: '',
+        layers: null,
+        legacyCustomField: 'preserved-value',
+      },
+    };
+
+    const created = await api('/admin/content', {
+      actor: 'editor',
+      method: 'POST',
+      body: legacyPayload,
+    });
+    assert.equal(created.response.status, 201);
+    assert.equal(created.payload.data.metadata.legacyCustomField, 'preserved-value');
+    const id = created.payload.data.id;
+
+    const partialLayerUpdate = await api(`/admin/content/${encodeURIComponent(id)}`, {
+      actor: 'editor',
+      method: 'PUT',
+      body: {
+        metadata: {
+          layers: {
+            badge: null,
+            title: { visible: false },
+            legacyCustomLayer: { x: 5, y: 10, width: 30, height: 15 },
+          },
+          legacyCustomField: 'still-preserved',
+        },
+      },
+    });
+    assert.equal(partialLayerUpdate.response.status, 200);
+    assert.equal(partialLayerUpdate.payload.data.metadata.legacyCustomField, 'still-preserved');
+
+    const deleted = await api(`/admin/content/${encodeURIComponent(id)}`, {
+      actor: 'editor',
+      method: 'DELETE',
+    });
+    assert.equal(deleted.response.status, 200);
+  });
+
+  it('rejects malformed hex colors, invalid enums, out-of-range numbers, and invalid layers', async () => {
+    const baseBody = {
+      type: 'banner',
+      title: 'Validation boundary banner',
+      imageUrl: 'https://example.test/boundary.webp',
+      status: 'draft',
+    };
+
+    const invalidCases = [
+      { label: 'short hex backgroundColor', metadata: { backgroundColor: '#fff' } },
+      { label: 'non-hex backgroundColorEnd', metadata: { backgroundColorEnd: 'amber' } },
+      { label: 'invalid hex chars titleColor', metadata: { titleColor: '#12345G' } },
+      { label: 'missing hash titleAccentColor', metadata: { titleAccentColor: '0b8980' } },
+      { label: 'bad subtitleColor', metadata: { subtitleColor: '#12' } },
+      { label: 'bad badgeColor', metadata: { badgeColor: '#1234567' } },
+      { label: 'bad badgeTextColor', metadata: { badgeTextColor: 'rgb(0,0,0)' } },
+      { label: 'bad ctaColor', metadata: { ctaColor: '#zzzzzz' } },
+      { label: 'bad ctaTextColor', metadata: { ctaTextColor: 123456 } },
+      { label: 'invalid backgroundType', metadata: { backgroundType: 'conic' } },
+      { label: 'invalid contentAlignment', metadata: { contentAlignment: 'justify' } },
+      { label: 'invalid ctaPosition', metadata: { ctaPosition: 'top_right' } },
+      { label: 'invalid bannerPlacement', metadata: { bannerPlacement: 'Home footer' } },
+      { label: 'gradientAngle below min', metadata: { gradientAngle: -1 } },
+      { label: 'gradientAngle above max', metadata: { gradientAngle: 361 } },
+      { label: 'gradientStopStart below min', metadata: { gradientStopStart: -0.1 } },
+      { label: 'gradientStopEnd above max', metadata: { gradientStopEnd: 100.5 } },
+      { label: 'gradientCenterX above max', metadata: { gradientCenterX: 101 } },
+      { label: 'gradientCenterY below min', metadata: { gradientCenterY: -5 } },
+      { label: 'heightPercent below min', metadata: { heightPercent: 17 } },
+      { label: 'heightPercent above max', metadata: { heightPercent: 53 } },
+      { label: 'heightPercent as string', metadata: { heightPercent: '34' } },
+      { label: 'layers as array', metadata: { layers: [] } },
+      { label: 'text layer negative x', metadata: { layers: { title: { x: -5 } } } },
+      { label: 'text layer width above 100', metadata: { layers: { cta: { width: 105 } } } },
+      { label: 'image layer width above 200', metadata: { layers: { image: { width: 220 } } } },
+      { label: 'image layer invalid fit', metadata: { layers: { image: { fit: 'fill' } } } },
+      { label: 'layer non-boolean visible', metadata: { layers: { badge: { visible: 'yes' } } } },
+      { label: 'layer negative z', metadata: { layers: { subtitle: { z: -1 } } } },
+    ];
+
+    for (const testCase of invalidCases) {
+      const result = await api('/admin/content', {
+        actor: 'editor',
+        method: 'POST',
+        body: { ...baseBody, metadata: testCase.metadata },
+      });
+      assert.equal(result.response.status, 400, `expected 400 for ${testCase.label}`);
+    }
+
+    const nanParse = createAdminContentSchema.safeParse({
+      ...baseBody,
+      metadata: { gradientAngle: Number.NaN },
+    });
+    assert.equal(nanParse.success, false, 'NaN gradientAngle must fail schema validation');
+
+    const infParse = createAdminContentSchema.safeParse({
+      ...baseBody,
+      metadata: { heightPercent: Number.POSITIVE_INFINITY },
+    });
+    assert.equal(infParse.success, false, 'Infinity heightPercent must fail schema validation');
   });
 
   it('requires the publish permission and explicit consent before a patient story goes live', async () => {
