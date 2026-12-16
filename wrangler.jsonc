@@ -46,6 +46,7 @@
     "CORS_ORIGINS": "https://admin.drhairindia.com",
     "SUPER_ADMIN_ID": "dr.hair@admin",
     "SUPER_ADMIN_NAME": "Dr. Jai Bansal",
+    "ANDROID_DIRECT_SIGNER_SHA256": "26a52cd0e32d50b11e801b74c001709ff4c1cf8b9a1d5670e8b661fc97200c1f",
     "CASHFREE_ENV": "TEST"
   },
   "observability": {
@@ -76,6 +77,10 @@
     {
       "binding": "R2_MEDIA_BUCKET",
       "bucket_name": "dr-hair-media"
+    },
+    {
+      "binding": "R2_APP_RELEASES_BUCKET",
+      "bucket_name": "dr-hair-app-releases"
     }
   ],
   "kv_namespaces": [
@@ -127,6 +132,10 @@
           "binding": "R2_MEDIA_BUCKET",
           "bucket_name": "dr-hair-media",
           "remote": true
+        },
+        {
+          "binding": "R2_APP_RELEASES_BUCKET",
+          "bucket_name": "dr-hair-app-releases-testing"
         }
       ],
       "kv_namespaces": [

@@ -8,7 +8,7 @@
     "start": "wrangler dev --env testing --local --ip 127.0.0.1",
     "dev": "wrangler dev --env testing --local --ip 127.0.0.1",
     "admin:setup": "node src/scripts/setup-super-admin.js",
-    "test": "node --test test/**/*.test.js",
+    "test": "node --test test/*.test.js test/**/*.test.js",
     "build:cloudflare": "wrangler deploy --dry-run --env=\"\"",
     "typecheck": "tsc --noEmit",
     "deploy:cloudflare": "wrangler deploy --env=\"\"",

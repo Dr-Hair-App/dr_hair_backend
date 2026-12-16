@@ -5,6 +5,8 @@ import { runWithDatabaseBinding, setWorkerBindings } from "../src/shared/databas
 import { setStorageBindings } from "../src/shared/storage/runtime.js";
 import { processExpiredData } from "../src/shared/database/maintenance.js";
 import { runWithExecutionContext } from "../src/shared/runtime/execution-context.js";
+import { publishedRelease } from "../src/modules/app-releases/AppReleaseRepository.js";
+import { createAndroidApkResponse } from "../src/modules/app-releases/worker-download.js";
 
 export { DailyUsageQuota } from "./DailyUsageQuota.ts";
 
@@ -146,6 +148,17 @@ export default {
 
   fetch(request: Request, requestEnv: typeof env, ctx: ExecutionContext): Promise<Response> {
     configureBindings(requestEnv);
+    const path = new URL(request.url).pathname;
+    if ((request.method === "GET" || request.method === "HEAD") &&
+        /^\/api\/v1\/app\/downloads\/android\/[^/]+\/apk$/.test(path)) {
+      return runWithExecutionContext(ctx, async () => (await createAndroidApkResponse(request, {
+        getPublishedRelease: () => publishedRelease("direct"),
+        bucket: requestEnv.R2_APP_RELEASES_BUCKET,
+      })) || new Response(JSON.stringify({ success: false, message: "App release not found." }), {
+        status: 404,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      }));
+    }
     const database = requestEnv.DB;
     const isPublicRead = publicReadPath(request);
 

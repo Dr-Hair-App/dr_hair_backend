@@ -70,6 +70,7 @@ export class AppReleasePolicyRepository {
     }
 
     const created = {
+      ...updates,
       platform: cleanPlatform,
       minVersion: updates.minVersion || '1.0.0',
       latestVersion: updates.latestVersion || '1.0.0',

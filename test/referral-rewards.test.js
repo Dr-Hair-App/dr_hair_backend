@@ -147,7 +147,8 @@ test('Cashfree referrals unlock private checkout gifts and prevent double redemp
       ['booking', 'purchase', 'topup_refund']);
 
     setWorkerBindings({ ...bindings, DRHAIR_DEPLOYMENT_ENV: 'production' });
-    assert.equal((await getRewards('1')).enabled, false);
+    assert.equal((await getRewards('1')).enabled, true);
+    assert.equal((await getWallet('1')).enabled, true);
   } finally {
     clearDatabaseBinding();
     await runtime.dispose();

@@ -17,10 +17,8 @@ function program() {
   const hasExplicitReward = rawReward !== undefined && String(rawReward).trim() !== '';
   const amount = hasExplicitReward ? Number(rawReward) : 50;
   const minimumOrder = Number(bindings?.REFERRAL_MIN_ORDER_INR ?? process.env.REFERRAL_MIN_ORDER_INR ?? 500);
-  const deployment = bindings?.DRHAIR_DEPLOYMENT_ENV ?? process.env.DRHAIR_DEPLOYMENT_ENV;
-  const sandbox = ['staging', 'testing'].includes(deployment);
   const mode = String(bindings?.CASHFREE_ENV ?? process.env.CASHFREE_ENV ?? 'TEST').toUpperCase();
-  const enabled = (sandbox ? mode === 'TEST' : mode === 'PRODUCTION') && Number.isSafeInteger(amount) && amount > 0 &&
+  const enabled = ['TEST', 'PRODUCTION'].includes(mode) && Number.isSafeInteger(amount) && amount > 0 &&
     Number.isSafeInteger(minimumOrder) && minimumOrder > amount;
   return {
     enabled,

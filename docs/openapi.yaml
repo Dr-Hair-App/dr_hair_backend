@@ -3421,6 +3421,173 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/v1/internal/app-releases:
+    post:
+      tags: [Admin]
+      summary: Register a CI-verified Android APK already staged in release storage
+      parameters:
+        - { name: X-Release-Ingest-Token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [packageId, versionName, versionCode, minSdk, sizeBytes, sha256, signerSha256, minSupportedBuild, releaseNotes]
+              properties:
+                packageId: { type: string }
+                versionName: { type: string }
+                versionCode: { type: integer }
+                minSdk: { type: integer }
+                sizeBytes: { type: integer }
+                sha256: { type: string }
+                signerSha256: { type: string }
+                minSupportedBuild: { type: integer }
+                releaseNotes: { type: string }
+      responses:
+        '200': { description: Verified release registered or already present }
+        '403': { description: Invalid ingestion token }
+        '409': { description: Artifact or version conflict }
+  /api/v1/admin/app-releases:
+    get:
+      tags: [Admin]
+      summary: List Android release artifacts for super administrators
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Release records }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/v1/admin/app-releases/uploads:
+    post:
+      tags: [Admin]
+      summary: Start a super-administrator APK multipart upload to private R2
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [packageId, versionName, versionCode, minSupportedBuild, minSdk, sizeBytes, sha256, signerSha256, signatureVerified]
+              properties:
+                packageId: { type: string, enum: [com.drhair] }
+                versionName: { type: string, pattern: '^\\d+\\.\\d+\\.\\d+$' }
+                versionCode: { type: integer, minimum: 1, maximum: 2100000000 }
+                minSupportedBuild: { type: integer, minimum: 0 }
+                minSdk: { type: integer, minimum: 1 }
+                sizeBytes: { type: integer, minimum: 1, maximum: 524288000 }
+                sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                signerSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                signatureVerified: { type: boolean, enum: [true], description: Super administrator confirmed the APK fingerprint with apksigner }
+                releaseNotes: { type: string, maxLength: 4000 }
+      responses:
+        '200': { description: Multipart upload started; returns upload ID, part size and count }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Build already exists or signer is not approved }
+        '503': { description: Approved signing certificate or R2 storage is unavailable }
+  /api/v1/admin/app-releases/uploads/{id}/parts/{partNumber}:
+    put:
+      tags: [Admin]
+      summary: Upload one APK part to the active R2 multipart upload
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: partNumber, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: APK part uploaded }
+        '400': { description: Invalid part or part size }
+        '409': { description: Upload is no longer active }
+  /api/v1/admin/app-releases/uploads/{id}/complete:
+    post:
+      tags: [Admin]
+      summary: Complete an APK upload, verify checksum and register release metadata
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: APK checksum verified and release registered }
+        '409': { description: Missing parts, checksum mismatch, or build conflict }
+        '503': { description: R2 storage unavailable }
+  /api/v1/admin/app-releases/uploads/{id}/abort:
+    post:
+      tags: [Admin]
+      summary: Abort an active APK upload
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Upload aborted }
+        '409': { description: Upload is no longer active }
+  /api/v1/admin/app-releases/{id}/publish:
+    post:
+      tags: [Admin]
+      summary: Publish a verified Android direct release
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Release published }
+        '409': { description: Release verification, artifact or version conflict }
+        '503': { description: Release storage unavailable }
+  /api/v1/admin/app-releases/{id}/suspend:
+    post:
+      tags: [Admin]
+      summary: Suspend the currently published release
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 8, maxLength: 300 }
+      responses:
+        '200': { description: Release suspended }
+        '409': { description: Release is no longer published }
+  /api/v1/app/downloads/android:
+    get:
+      tags: [Patient app]
+      summary: Get the published direct Android release for the website
+      responses:
+        '200': { description: Published release metadata or null when no release is published }
+        '503': { description: Release storage unavailable }
+
+  /api/v1/app/downloads/android/{id}/apk:
+    get:
+      tags: [Patient app]
+      summary: Download the currently published Android APK
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Range, in: header, schema: { type: string } }
+        - { name: If-Range, in: header, schema: { type: string } }
+      responses:
+        '200': { description: Complete APK }
+        '206': { description: Requested byte range }
+        '404': { description: Release is unavailable }
+        '416': { description: Invalid or unsatisfiable byte range }
+        '503': { description: APK storage unavailable }
+
+  /api/v1/app/updates:
+    get:
+      tags: [Patient app]
+      summary: Check a published Android direct release against the installed build and SDK
+      parameters:
+        - { name: channel, in: query, required: true, schema: { type: string, enum: [direct] } }
+        - { name: build, in: query, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: sdk, in: query, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200': { description: 'Update status none, optional, required or unsupported with published metadata.' }
+        '400': { description: Invalid query parameters }
+        '503': { description: Release storage unavailable }
+
   /api/v1/app/config:
     get:
       tags: [Patient app]

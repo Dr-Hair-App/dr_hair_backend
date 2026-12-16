@@ -14,6 +14,7 @@ import {
 import { validate } from '../../../shared/validators/validate.middleware.js';
 import { createRateLimitStore } from '../../../shared/middlewares/rate-limit-store.js';
 import { normalizeLogin } from '../../../shared/utils/normalize-login.js';
+import { createAdminReleaseRouter } from '../../app-releases/admin-release.routes.js';
 import { adminApiTrafficQuerySchema } from '../../../shared/validators/admin-api-traffic.validator.js';
 import {
   adminPatientCreateSchema,
@@ -62,6 +63,7 @@ export const createAdminRouter = ({ adminController, notificationController, vid
   router.patch('/features/:key', requireSuperAdmin, adminController.updateFeatureFlag);
   router.get('/releases', requireSuperAdmin, adminController.listReleasePolicies);
   router.put('/releases/:platform', requireSuperAdmin, adminController.updateReleasePolicy);
+  router.use('/app-releases', requireSuperAdmin, createAdminReleaseRouter());
 
   // Audit Logs & Redacted Exports
   router.get('/audit-logs', requireAnyPermission('audit.view'), adminController.listAuditLogs);

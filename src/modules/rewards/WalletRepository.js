@@ -8,8 +8,8 @@ const pageSize = 20;
 
 export function walletEnabled() {
   const env = getWorkerBindings() ?? process.env;
-  return ['testing', 'staging'].includes(env.DRHAIR_DEPLOYMENT_ENV)
-    && String(env.CASHFREE_ENV ?? '').toUpperCase() === 'TEST';
+  return ['testing', 'staging', 'production'].includes(env.DRHAIR_DEPLOYMENT_ENV)
+    && ['TEST', 'PRODUCTION'].includes(String(env.CASHFREE_ENV ?? '').toUpperCase());
 }
 
 function database() {

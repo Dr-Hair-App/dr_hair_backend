@@ -1,4 +1,6 @@
 import { createRewardsRouter } from './modules/rewards/rewards.routes.js';
+import { createAppReleaseRouter } from './modules/app-releases/app-release.routes.js';
+import { createReleaseIngestRouter } from './modules/app-releases/ingest-release.routes.js';
 import express from 'express';
 import cors from 'cors';
 import compression from 'compression';
@@ -221,6 +223,8 @@ export const createApp = (overrides = {}) => {
   // App Config & Release Policies (Feature flags & version check for mobile/web clients)
   app.get('/api/v1/app/config', cacheControl({ maxAge: 60, sMaxAge: 120, staleWhileRevalidate: 300 }), container.controllers.adminController.getAppConfig);
   app.get('/api/v1/app/version', cacheControl({ maxAge: 60, sMaxAge: 120, staleWhileRevalidate: 300 }), container.controllers.adminController.getAppConfig);
+  app.use('/api/v1/app', createAppReleaseRouter());
+  app.use('/api/v1/internal/app-releases', createReleaseIngestRouter());
 
   // 4. Versioned RESTful API Routes (Modern Aliases)
   app.use('/api/v1/auth', container.routers.authRouter);

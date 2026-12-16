@@ -424,6 +424,22 @@ describe('Phase 6: Admin Platform Controls, Aggregates, Flags & Audits', () => {
       assert.equal(result.policyEnabled, false);
     });
 
+    it('retains scheduling and build thresholds when creating a new release policy', async () => {
+      const scheduledAt = new Date(Date.now() + 60_000).toISOString();
+      const created = await appReleasePolicyRepo.setPolicy('new-test-platform', {
+        minVersion: '1.0.1', minBuild: '2', latestVersion: '1.0.2', latestBuild: '3',
+        enabled: true, scheduledAt, forceUpdate: true,
+      });
+      assert.equal(created.minBuild, '2');
+      assert.equal(created.latestBuild, '3');
+      assert.equal(created.scheduledAt, scheduledAt);
+      const check = await appReleasePolicyRepo.checkClientVersion({
+        platform: 'new-test-platform', clientVersion: '1.0.1', clientBuild: '2',
+      });
+      assert.equal(check.scheduled, true);
+      assert.equal(check.updateRequired, false);
+    });
+
     it('validates and persists app release settings through the admin API controller', async () => {
       let saved;
       const saveReq = {
