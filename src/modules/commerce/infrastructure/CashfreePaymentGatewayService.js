@@ -7,7 +7,7 @@ const CASHFREE_LIVE_URL = 'https://api.cashfree.com/pg';
 const CASHFREE_API_VERSION = '2026-01-01';
 
 function paymentReturnUrl(orderId) {
-  const configured = getWorkerBindings()?.WEB_APP_PUBLIC_URL || process.env.WEB_APP_PUBLIC_URL || 'https://portal.drhairindia.com';
+  const configured = getWorkerBindings()?.WEB_APP_PUBLIC_URL || process.env.WEB_APP_PUBLIC_URL || 'https://app.drhairindia.com';
   const origin = new URL(configured);
   if (origin.username || origin.password || !['https:', 'http:'].includes(origin.protocol) ||
       (origin.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(origin.hostname))) {
