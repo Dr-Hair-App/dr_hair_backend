@@ -18,6 +18,8 @@ export class VerifyPaymentUseCase {
       throw new ForbiddenError('You can only verify payments for your own orders');
     }
 
+    if (order.payment.gateway === 'cashfree') this.paymentGatewayService.assertOrderEnvironment?.(order.payment.gateway_environment);
+
     if (order.payment.payment_status === 'Paid') {
       return order; // Already verified idempotent
     }

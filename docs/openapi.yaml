@@ -24,6 +24,20 @@ tags:
   - name: Patient app
   - name: Support
 paths:
+  /api/v1/admin/commerce/readiness:
+    get:
+      tags: [Commerce]
+      summary: Inspect payment and delivery configuration
+      description: Admin permission required. Reports configuration only and never returns credentials or contacts providers.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Configuration checks and live readiness
+        '401':
+          description: Authentication required
+        '403':
+          description: Permission required
   /api/v1/admin/storage/r2-media-layout/migrate:
     post:
       tags: [Admin, Media]
@@ -1422,6 +1436,10 @@ paths:
               properties:
                 action: { type: string, enum: [cancel, reschedule] }
                 starts_at: { type: string, format: date-time }
+                refund_destination:
+                  type: string
+                  enum: [wallet, original]
+                  description: Required for cancellation of a captured Cashfree payment. Wallet credit requires an enabled wallet. Retrying a requested refund must use the same destination.
       responses:
         '200': { $ref: '#/components/responses/Success' }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -2223,7 +2241,8 @@ paths:
         schema: { type: string }
     post:
       tags: [Commerce]
-      summary: Cancel patient order and atomically release reserved items back to inventory
+      summary: Cancel a patient order and release reserved inventory
+      description: Captured Cashfree orders require a refund destination. Wallet credits are recorded in the wallet ledger. Original-method refunds remain pending until confirmed by Cashfree. A requested refund can be retried with the same destination.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -2234,6 +2253,7 @@ paths:
               required: [reason]
               properties:
                 reason: { type: string, minLength: 1, maxLength: 300, description: Trimmed patient or admin cancellation reason. }
+                refund_destination: { type: string, enum: [wallet, original] }
       responses:
         '200': { $ref: '#/components/responses/Success' }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -4154,25 +4174,49 @@ paths:
         - { name: If-None-Match, in: header, schema: { type: string } }
       responses:
         '200':
-          description: Active layout or valid empty layout
+          description: Active layout or valid empty layout. Legacy layouts return schema_version 1. Layouts containing SDUI dialog or bottom-sheet sections return schema_version 2 with additive overlay trigger, frequency-cap, styling, and animation metadata.
           headers:
             ETag: { schema: { type: string } }
           content:
             application/json:
-              example:
-                status: success
-                data:
-                  schema_version: 1
-                  revision: 12
-                  platform: android
-                  surface: mobile_home
-                  locale: en-IN
-                  valid_until: null
-                  sections:
-                    - id: home-banners
-                      type: banner
-                      order: 0
-                      items: []
+              examples:
+                legacy:
+                  summary: Layout with banners and existing section types
+                  value:
+                    status: success
+                    data:
+                      schema_version: 1
+                      revision: 12
+                      platform: android
+                      surface: mobile_home
+                      locale: en-IN
+                      valid_until: null
+                      sections: [{ id: home-banners, type: banner, order: 0, items: [] }]
+                overlays:
+                  summary: Layout with an SDUI dialog or bottom sheet
+                  value:
+                    status: success
+                    data:
+                      schema_version: 2
+                      revision: 13
+                      platform: android
+                      surface: mobile_home
+                      locale: en-IN
+                      valid_until: null
+                      sections:
+                        - id: welcome-dialog
+                          type: dialog
+                          order: 2
+                          items:
+                            - id: welcome-message
+                              title: Welcome to Dr. Hair
+                              subtitle: Explore your personalized care plan.
+                              actionUrl: /hair-test
+                              metadata:
+                                triggerType: home_entry
+                                frequencyCap: daily
+                                dismissible: true
+                                animation: { preset: fade_slide, durationMs: 320, delayMs: 0 }
         '304': { description: Layout has not changed }
         '400': { $ref: '#/components/responses/BadRequest' }
   /api/v1/admin/content/home/{surface}:
@@ -4235,7 +4279,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [expectedActiveRevision], properties: { expectedActiveRevision: { type: integer, minimum: 0 } } }
+            schema: { type: object, required: [expectedActiveRevision], properties: { expectedActiveRevision: { type: integer, minimum: 0 }, expectedDraftRevision: { type: integer, minimum: 0 } } }
       responses:
         '200': { $ref: '#/components/responses/Success' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -4482,7 +4526,7 @@ components:
       required: [id, type, items]
       properties:
         id: { type: string, minLength: 1 }
-        type: { type: string, enum: [banner, featured_products, faq, tip, video, review, story, clinic, treatment, custom] }
+        type: { type: string, enum: [banner, dialog, bottom_sheet, featured_products, faq, tip, video, review, story, clinic, treatment, custom] }
         order: { type: integer }
         enabled: { type: boolean, default: true }
         items:
@@ -4995,6 +5039,95 @@ components:
         z: { type: number, minimum: 0, maximum: 100 }
         visible: { type: boolean }
         fit: { type: string, enum: [cover, contain] }
+    SduiAnimation:
+      type: object
+      additionalProperties: false
+      properties:
+        preset: { type: string, enum: [none, fade, slide_up, scale, fade_slide], default: fade_slide }
+        durationMs: { type: integer, minimum: 0, maximum: 1200, default: 320 }
+        delayMs: { type: integer, minimum: 0, maximum: 1500, default: 0 }
+    SduiTextStyle:
+      type: object
+      additionalProperties: false
+      properties:
+        size: { type: number, minimum: 10, maximum: 48 }
+        weight: { type: integer, enum: [400, 500, 600, 700, 800] }
+        family: { type: string, enum: [system, serif, monospace] }
+        italic: { type: boolean }
+        align: { type: string, enum: [left, center, right] }
+        lineHeight: { type: number, minimum: 1, maximum: 2.5 }
+        letterSpacing: { type: number, minimum: -2, maximum: 8 }
+        opacity: { type: number, minimum: 0, maximum: 100 }
+        rotation: { type: number, minimum: -180, maximum: 180 }
+        width: { type: number, minimum: 20, maximum: 100 }
+        offsetX: { type: number, minimum: -100, maximum: 100 }
+        offsetY: { type: number, minimum: -100, maximum: 100 }
+    SduiTypography:
+      type: object
+      propertyNames: { enum: [title, subtitle, badge, message, cta, extra1, extra2, extra3] }
+      additionalProperties: { $ref: '#/components/schemas/SduiTextStyle' }
+    SduiExtraLayers:
+      type: object
+      propertyNames: { enum: [extra1, extra2, extra3] }
+      additionalProperties:
+        type: object
+        required: [kind]
+        additionalProperties: true
+        properties:
+          kind: { type: string, enum: [text, image] }
+          visible: { type: boolean }
+          text: { type: string, maxLength: 200 }
+          color: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+          src: { type: string, description: HTTPS or same-site image URL. }
+    SduiOverlayMetadata:
+      type: object
+      additionalProperties: true
+      properties:
+        triggerType: { type: string, enum: [home_entry, app_event], default: home_entry }
+        triggerValue: { type: string, pattern: '^[a-z][a-z0-9_.-]{1,63}$', description: Required when triggerType is app_event. }
+        frequencyCap: { type: string, enum: [session, daily], default: session }
+        platforms:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string, enum: [android, ios] }
+        startsAt: { type: string, description: ISO date or timestamp when the overlay becomes visible. }
+        endsAt: { type: string, description: ISO date or exclusive timestamp when the overlay stops being visible. }
+        backgroundColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', default: '#ffffff' }
+        textColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', default: '#19375e' }
+        typography: { $ref: '#/components/schemas/SduiTypography' }
+        extraLayers: { $ref: '#/components/schemas/SduiExtraLayers' }
+        sheetHeightPercent: { type: number, minimum: 20, maximum: 90 }
+        layerOrder:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [image, title, subtitle, message, cta, extra1, extra2, extra3] }
+        animation: { $ref: '#/components/schemas/SduiAnimation' }
+        dismissible: { type: boolean, default: true }
+    SduiOverlayItem:
+      type: object
+      additionalProperties: true
+      required: [id, title, metadata]
+      properties:
+        id: { type: string, minLength: 1 }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        subtitle: { type: string, maxLength: 500 }
+        content: { type: string, maxLength: 12000 }
+        imageUrl: { type: string, format: uri }
+        actionUrl: { type: string, description: Supported app route such as /hair-test, /products, /videos, /reviews, /clinic-appointment, or /products/{productId}. }
+        metadata: { $ref: '#/components/schemas/SduiOverlayMetadata' }
+    SduiOverlaySection:
+      type: object
+      additionalProperties: true
+      required: [id, type, items]
+      properties:
+        id: { type: string, minLength: 1 }
+        type: { type: string, enum: [dialog, bottom_sheet] }
+        order: { type: integer }
+        enabled: { type: boolean, default: true }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SduiOverlayItem' }
     AdminContentMetadata:
       type: object
       additionalProperties: true
@@ -5023,6 +5156,9 @@ components:
         contentAlignment: { type: string, enum: [left, center, right], default: left }
         ctaPosition: { type: string, enum: [below_text, bottom_left, bottom_center, bottom_right, custom], default: below_text }
         richTextTitle: { type: boolean, default: false }
+        animationPreset: { type: string, enum: [none, fade, slide_up, scale, fade_slide], default: none }
+        animationDurationMs: { type: integer, minimum: 0, maximum: 1200, default: 320 }
+        animationDelayMs: { type: integer, minimum: 0, maximum: 1500, default: 0 }
         titleColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
         titleAccentText: { type: string }
         titleAccentColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
@@ -5034,6 +5170,12 @@ components:
         secondaryCtaLabel: { type: string }
         secondaryActionUrl: { type: string }
         heightPercent: { type: number, minimum: 18, maximum: 52 }
+        typography: { $ref: '#/components/schemas/SduiTypography' }
+        animationPreset: { type: string, enum: [none, fade, slide_up, scale, fade_slide], default: none }
+        animationDurationMs: { type: integer, minimum: 0, maximum: 1200, default: 320 }
+        animationDelayMs: { type: integer, minimum: 0, maximum: 1500, default: 0 }
+        animation:
+          $ref: '#/components/schemas/SduiAnimation'
         mediaAssets:
           oneOf:
             - $ref: '#/components/schemas/AdminMediaAssets'

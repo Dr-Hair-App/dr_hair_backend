@@ -1,6 +1,12 @@
+import { getCommerceReadiness } from '../application/CommerceReadiness.js';
+import { resolveCarrierStatus, isStaleCarrierEvent } from '../domain/carrierStatus.js';
+import { getDatabaseBinding, getWorkerBindings } from '../../../shared/database/runtime.js';
+import { creditCancellationRefund } from '../../rewards/RefundWalletCredit.js';
+import { walletEnabled } from '../../rewards/WalletRepository.js';
+import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { reconcileTopup, recordTopupRefund } from '../../rewards/WalletRepository.js';
 import { sendSuccess, sendCreated } from '../../../shared/utils/response.js';
-import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../../../shared/errors/index.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from '../../../shared/errors/index.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { sendPushNotification } from '../../notifications/infrastructure/FirebaseAdminMessaging.js';
 import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
@@ -93,6 +99,15 @@ export class CommerceController {
     this.adjustStock = this.restockProduct.bind(this);
   }
 
+  async getReadiness(req, res, next) {
+    try {
+      return sendSuccess(res, getCommerceReadiness({
+        paymentGatewayService: this.paymentGatewayService,
+        shiprocketService: this.shiprocketService,
+      }), 'Commerce configuration readiness');
+    } catch (error) { next(error); }
+  }
+
   async notifyPatient({ userId, title, body, entityId, type = 'order' }) {
     if (!this.notificationRepository || !userId) return;
     try {
@@ -101,8 +116,8 @@ export class CommerceController {
         title,
         body,
         type,
-        destination: { type: 'screen', screen: type === 'appointment' ? 'clinic_appointment' : 'orders', entityId },
-        data: { entity_id: entityId, destination_type: 'screen', screen: type === 'appointment' ? 'clinic_appointment' : 'orders' },
+        destination: { type: 'screen', screen: type === 'appointment' ? 'clinic_appointment' : type === 'wallet' ? 'wallet' : 'orders', entityId },
+        data: { entity_id: entityId, destination_type: 'screen', screen: type === 'appointment' ? 'clinic_appointment' : type === 'wallet' ? 'wallet' : 'orders' },
       });
       const tokens = await this.deviceTokenRepository?.listByUserId(userId) || [];
       await Promise.all(tokens.map(({ token }) => sendPushNotification({
@@ -112,7 +127,7 @@ export class CommerceController {
         data: {
           notification_id: notification.id,
           destination_type: 'screen',
-          screen: type === 'appointment' ? 'clinic_appointment' : 'orders',
+          screen: type === 'appointment' ? 'clinic_appointment' : type === 'wallet' ? 'wallet' : 'orders',
           entity_id: entityId,
         },
       }).catch(() => {})));
@@ -201,7 +216,7 @@ export class CommerceController {
 
   async handleCarrierWebhook(req, res, next) {
     try {
-      const configuredSecret = String(process.env.SHIPROCKET_WEBHOOK_SECRET || '');
+      const configuredSecret = String(getWorkerBindings()?.SHIPROCKET_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_SECRET || '');
       const supplied = String(req.get('x-api-key') || '');
       const expectedBytes = Buffer.from(configuredSecret);
       const suppliedBytes = Buffer.from(supplied);
@@ -211,46 +226,31 @@ export class CommerceController {
       const body = req.body || {};
       const awb = String(body.awb || body.awb_code || body.awbCode || body.tracking_number || '').trim();
       if (!awb) throw new BadRequestError('Carrier update did not include an AWB.');
-      const order = await this.orderRepository.findByAwb(awb);
-      if (!order) return sendSuccess(res, { accepted: true, matched: false }, 'Carrier update accepted');
       const rawStatus = String(body.current_status || body.shipment_status || body.status || body.activity || '').trim();
-      // Shiprocket's payload distinguishes the current scan from the overall
-      // shipment status. Prefer the scan code for customer-facing state mapping.
       const statusCode = Number(body.current_status_id || body.shipment_status_id || body.status_code);
       const eventId = String(body.event_id || body.id || body.shipment_status_history_id || '').trim()
         || createHash('sha256').update(JSON.stringify(body)).digest('hex');
-      const events = order.fulfillment.shiprocket_events || [];
-      if (events.some((event) => event.event_id === eventId)) return sendSuccess(res, { accepted: true, duplicate: true }, 'Duplicate carrier update ignored');
       const event = {
-        event_id: eventId,
-        awb_code: awb,
-        status: rawStatus,
+        event_id: eventId, awb_code: awb, status: rawStatus,
         status_code: Number.isFinite(statusCode) ? statusCode : null,
         activity: String(body.activity || rawStatus),
         location: String(body.location || body.current_location || ''),
-        timestamp: String(body.current_timestamp || body.status_date || body.updated_at || body.event_time || new Date().toISOString()),
+        timestamp: String(body.current_timestamp || body.status_date || body.updated_at || body.event_time || ''),
       };
-      const isReturnShipment = awb === order.fulfillment.shiprocket_return_awb;
-      const mappedStatus = isReturnShipment || order.fulfillment.status === 'Return requested'
-        ? order.fulfillment.status
-        : statusCode === 7 || /delivered/i.test(rawStatus) ? 'Delivered'
-        : [6, 17, 18, 19].includes(statusCode) || /shipped|transit|out for delivery|out for pickup/i.test(rawStatus) ? 'Shipped'
-          : order.fulfillment.status;
-      const updated = await this.orderRepository.update(order.order_id, {
-        fulfillment: {
-          ...(mappedStatus !== order.fulfillment.status ? { status: mappedStatus } : {}),
-          ...(isReturnShipment ? { shiprocket_return_status: rawStatus || order.fulfillment.shiprocket_return_status } : {
-            shiprocket_status: rawStatus || order.fulfillment.shiprocket_status,
-            shiprocket_pickup_status: [13, 15, 19, 20].includes(statusCode) ? rawStatus : order.fulfillment.shiprocket_pickup_status,
-            ...(mappedStatus === 'Delivered' ? { delivered_at: event.timestamp } : {}),
-          }),
-          shiprocket_events: [...events, event].slice(-100),
-        },
-      });
-      if (!isReturnShipment && mappedStatus !== order.fulfillment.status) {
-        updated.addTimelineEvent(`Carrier update: ${rawStatus || mappedStatus}`);
-        await this.orderRepository.update(order.order_id, { timeline: updated.timeline });
-        if (mappedStatus === 'Shipped' || mappedStatus === 'Delivered') {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const order = await this.orderRepository.findByAwb(awb);
+        if (!order) return sendSuccess(res, { accepted: true, matched: false }, 'Carrier update accepted');
+        if ((order.fulfillment.shiprocket_events || []).some((entry) => entry.event_id === eventId)) {
+          return sendSuccess(res, { accepted: true, duplicate: true }, 'Duplicate carrier update ignored');
+        }
+        const isReturn = awb === order.fulfillment.shiprocket_return_awb;
+        const stale = isStaleCarrierEvent(event, order.fulfillment[isReturn ? 'shiprocket_return_last_event_at' : 'shiprocket_last_event_at']);
+        const mappedStatus = stale ? order.fulfillment.status : resolveCarrierStatus({
+          current: order.fulfillment.status, rawStatus, statusCode, isReturn,
+        });
+        const updated = await this.orderRepository.applyCarrierEvent(order, { event, mappedStatus, isReturn, stale });
+        if (!updated) continue;
+        if (!isReturn && mappedStatus !== order.fulfillment.status && ['Shipped', 'Delivered'].includes(mappedStatus)) {
           await this.notifyPatient({
             userId: order.user_id,
             title: mappedStatus === 'Delivered' ? 'Order delivered' : 'Order shipped',
@@ -260,8 +260,9 @@ export class CommerceController {
             entityId: order.order_id,
           });
         }
+        return sendSuccess(res, { accepted: true, matched: true, stale }, 'Carrier update saved');
       }
-      return sendSuccess(res, { accepted: true, matched: true }, 'Carrier update saved');
+      throw new ConflictError('Carrier update conflicted. Retry this event.');
     } catch (err) {
       next(err);
     }
@@ -385,7 +386,7 @@ export class CommerceController {
           paid,
           can_retry: false,
           resolved: !paid && ['Cancelled', 'Refunded'].includes(settled.fulfillment.status),
-          attempts: attempts.map(({ id, status }) => ({ id, status })),
+          attempts: attempts.map((attempt) => ({ id: attempt.cf_payment_id || attempt.id, status: attempt.payment_status || attempt.status })),
         }, paid ? 'Payment is confirmed' : 'Payment state is being reconciled');
       }
       const canRetry = !['Cancelled', 'Refunded'].includes(order.fulfillment.status) &&
@@ -398,7 +399,7 @@ export class CommerceController {
         paid: false,
         can_retry: canRetry,
         resolved: ['Cancelled', 'Refunded'].includes(order.fulfillment.status),
-        attempts: attempts.map(({ id, status }) => ({ id, status })),
+        attempts: attempts.map((attempt) => ({ id: attempt.cf_payment_id || attempt.id, status: attempt.payment_status || attempt.status })),
       }, canRetry ? 'No successful payment attempt was found' : 'A payment attempt is still being processed');
     } catch (error) { next(error); }
   }
@@ -406,12 +407,13 @@ export class CommerceController {
   async handlePaymentWebhook(req, res, next) {
     try {
       if (this.paymentGatewayService?.provider === 'cashfree') {
-        const rawBody = Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}));
+        if (!Buffer.isBuffer(req.rawBody)) throw new BadRequestError('Cashfree webhook raw body is required');
+        const rawBody = req.rawBody;
         const timestamp = req.headers?.['x-webhook-timestamp'];
         const signature = req.headers?.['x-webhook-signature'];
         const numericTimestamp = Number(timestamp);
         const timestampMs = numericTimestamp < 1e12 ? numericTimestamp * 1000 : numericTimestamp;
-        if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000) {
+        if (!Number.isFinite(timestampMs) || timestampMs <= 0 || timestampMs - Date.now() > 5 * 60 * 1000) {
           throw new BadRequestError('Cashfree webhook timestamp is missing or expired');
         }
         if (!this.paymentGatewayService.verifyWebhookSignature({ rawBody, timestamp, signature })) {
@@ -419,6 +421,14 @@ export class CommerceController {
         }
         const payload = req.body;
         const event = String(payload?.type || '').trim();
+        // Delayed signed success/refund events may be retried by the provider.
+        // Reconcile them only with durable deduplication; stale failures carry no settlement.
+        if (Date.now() - timestampMs > 5 * 60 * 1000) {
+          if (!this.providerWebhookEventRepository) throw new BadRequestError('Delayed webhook requires durable reconciliation.');
+          if (!['PAYMENT_SUCCESS_WEBHOOK', 'REFUND_STATUS_WEBHOOK'].includes(event)) {
+            return sendSuccess(res, { received: true, stale: true }, 'Stale non-settlement event ignored');
+          }
+        }
         const data = payload?.data || {};
         const orderId = String(data?.order?.order_id || data?.refund?.order_id || '').trim();
         const payment = data?.payment || {};
@@ -438,10 +448,20 @@ export class CommerceController {
         }
         try {
           if (orderId.startsWith('WT-')) {
+            const db = getDatabaseBinding();
+            const topup = db && await db.prepare('SELECT user_id,status FROM wallet_topups WHERE id = ?').bind(orderId).first();
             if (event === 'PAYMENT_SUCCESS_WEBHOOK') {
-              await reconcileTopup({ id: orderId, gateway: this.paymentGatewayService, paymentId: String(payment.cf_payment_id || '') });
+              const result = await reconcileTopup({ id: orderId, gateway: this.paymentGatewayService, paymentId: String(payment.cf_payment_id || '') });
+              if (topup?.status === 'pending' && result.status === 'credited') await this.notifyPatient({
+                userId: topup.user_id, type: 'wallet', title: 'Wallet top-up confirmed',
+                body: 'Your wallet balance was updated.', entityId: orderId,
+              });
             } else if (event === 'REFUND_STATUS_WEBHOOK') {
-              await recordTopupRefund(orderId, data.refund);
+              const recorded = await recordTopupRefund(orderId, data.refund);
+              if (topup && recorded) await this.notifyPatient({
+                userId: topup.user_id, type: 'wallet', title: 'Wallet top-up refund processed',
+                body: 'Your wallet top-up refund was recorded.', entityId: orderId,
+              });
             }
           } else if (event === 'PAYMENT_SUCCESS_WEBHOOK' && !orderId.startsWith('APT-')) {
             const before = await this.orderRepository?.findById?.(orderId);
@@ -466,7 +486,7 @@ export class CommerceController {
             await this.appointmentController.recoverCapturedCashfreePaymentFromWebhook(data);
           } else if (event === 'PAYMENT_FAILED_WEBHOOK' && !orderId.startsWith('APT-')) {
             const order = await this.orderRepository.findById(orderId);
-            if (order && order.payment.payment_intent_id === orderId) {
+            if (order && order.payment.payment_intent_id === orderId && order.payment.payment_status === 'Pending') {
               await this.orderRepository.appendPaymentAttempt?.(order.order_id, {
                 payment_id: String(payment.cf_payment_id || ''),
                 status: 'failed',
@@ -524,6 +544,13 @@ export class CommerceController {
               });
               updated.addTimelineEvent(`Cashfree refund ${status}: ₹${amount} (${refundId})`);
               await this.orderRepository.update(orderId, { timeline: updated.timeline });
+              if (existing?.status !== status && ['processed', 'failed'].includes(status)) {
+                await this.notifyPatient({
+                  userId: order.user_id, title: status === 'processed' ? 'Refund processed' : 'Refund needs attention',
+                  body: status === 'processed' ? `Refund for ${orderId} was processed by Cashfree.` : `Refund for ${orderId} failed. Contact support.`,
+                  entityId: orderId,
+                });
+              }
             }
           }
           if (claimed) await this.providerWebhookEventRepository.markProcessed({ provider: 'cashfree', eventId });
@@ -883,25 +910,49 @@ export class CommerceController {
       if (!userId) throw new UnauthorizedError('Authentication required');
       const { orderId } = req.params;
       const reason = req.body?.reason || 'Customer requested cancellation';
-
-      const cancelled = await this.cancelOrderUseCase.execute({
-        orderId,
-        userId,
-        reason,
-        actor: { id: userId, type: 'patient' },
-      });
-
+      const destination = req.body?.refund_destination || null;
+      let order = await this.orderRepository.findById(orderId);
+      if (!order || String(order.user_id) !== String(userId)) throw new NotFoundError('Order not found.');
+      if (destination === 'wallet' && (!walletEnabled() || !isDatabaseConnected())) {
+        throw new BadRequestError('Wallet refunds are unavailable. Choose the original payment method.');
+      }
+      const resume = order.fulfillment.status === 'Cancelled' &&
+        order.payment.refund_destination && order.payment.refund_status === 'requested';
+      if (resume && destination !== order.payment.refund_destination) {
+        throw new ConflictError('The refund destination has already been selected.');
+      }
+      if (!resume) {
+        order = await this.cancelOrderUseCase.execute({
+          orderId, userId, reason, refundDestination: destination,
+          actor: { id: userId, type: 'patient' },
+        });
+      }
+      if (order.payment.refund_status === 'requested' && order.payment.refund_destination) {
+        if (order.payment.refund_destination === 'wallet') {
+          const amount = Number(order.pricing.total);
+          const reference = await creditCancellationRefund({
+            userId, kind: 'order', entityId: orderId, amountPaise: Math.round(amount * 100),
+          });
+          order = await this.orderRepository.update(orderId, { payment: {
+            payment_status: 'Refunded', refund_status: 'processed', refund_amount: amount,
+            refund_id: reference, refunded_at: new Date().toISOString(),
+            refunds: [{ id: reference, amount, currency: 'INR', status: 'processed', destination: 'wallet' }],
+          } });
+        } else {
+          order = await this.refundOrderUseCase.execute({
+            orderId, reason, actor: { id: userId, type: 'patient' },
+          });
+        }
+      }
       await this.notifyPatient({
-        userId: cancelled.user_id,
-        title: 'Order cancelled',
-        body: `Your order ${cancelled.order_id} has been cancelled. If a payment refund is due, its status will appear here.`,
-        entityId: cancelled.order_id,
+        userId, title: order.payment.refund_status === 'processed' ? 'Order refund processed' :
+          order.payment.refund_status === 'pending' ? 'Order refund pending' : 'Order cancelled',
+        body: order.payment.refund_status === 'processed' ? `Refund for order ${orderId} was processed.` :
+          order.payment.refund_status === 'pending' ? `Cashfree is processing the refund for ${orderId}.` : `Order ${orderId} was cancelled.`,
+        entityId: orderId,
       });
-
-      return sendSuccess(res, cancelled.toJSON(), 'Order cancelled and stock released');
-    } catch (err) {
-      next(err);
-    }
+      return sendSuccess(res, order.toJSON(), 'Order cancellation recorded');
+    } catch (err) { next(err); }
   }
 
   // --- ADMIN ORDERS ---

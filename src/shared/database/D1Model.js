@@ -158,9 +158,16 @@ const regexToLikePattern = (source) => {
   return pattern;
 };
 
-const comparisonSql = (field, condition) => {
+const comparisonSql = (field, condition, direct = false) => {
   const parts = String(field).split('.');
-  const nestedArray = parts.length > 1;
+  if (parts.length > 1 && !direct) {
+    // Dotted paths may address an object or an array of objects. D1 stores
+    // fulfillment/payment as objects and query filters must work for both.
+    const object = comparisonSql(field, condition, true);
+    const array = comparisonSql(field, condition, 'array');
+    return { sql: `((json_type(payload, '${jsonPath(parts[0])}') IS NOT 'array' AND ${object.sql}) OR (${array.sql}))`, args: [...object.args, ...array.args] };
+  }
+  const nestedArray = parts.length > 1 && direct === 'array';
   const path = jsonPath(field);
   const rootPath = jsonPath(parts[0]);
   const tailPath = nestedArray ? jsonPath(parts.slice(1).join('.')) : null;

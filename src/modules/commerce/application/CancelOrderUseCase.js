@@ -8,7 +8,7 @@ export class CancelOrderUseCase {
     this.shiprocketService = shiprocketService;
   }
 
-  async execute({ orderId, userId, reason = 'Customer requested cancellation', actor = null }) {
+  async execute({ orderId, userId, reason = 'Customer requested cancellation', actor = null, refundDestination = null }) {
     const cleanOrderId = String(orderId).trim();
     const cleanReason = String(reason ?? '').trim();
     if (!cleanReason || cleanReason.length > 300) {
@@ -29,7 +29,13 @@ export class CancelOrderUseCase {
       throw new BadRequestError(`Cannot cancel order in '${currentStatus}' status`);
     }
     if (userId && order.payment.payment_status === 'Paid') {
-      throw new BadRequestError('This order is already paid. Contact support to cancel it and process the required refund together.');
+      if (Number(order.payment.refund_amount) > 0 || Number(order.payment.refund_pending_amount) > 0 || order.payment.refund_status === 'pending') {
+        throw new BadRequestError('This order already has a refund in progress. Contact support.');
+      }
+      if (order.payment.gateway !== 'cashfree' || !order.payment.transaction_id ||
+          !['wallet', 'original'].includes(refundDestination)) {
+        throw new BadRequestError('Choose a refund destination for this paid order.');
+      }
     }
 
     if (order.fulfillment.shiprocket_shipment_id || order.fulfillment.awb_code) {
@@ -44,6 +50,9 @@ export class CancelOrderUseCase {
 
     // 2. Update order status
     const updated = await this.orderRepository.update(cleanOrderId, {
+      ...(userId && order.payment.payment_status === 'Paid' ? {
+        payment: { refund_destination: refundDestination, refund_status: 'requested' },
+      } : {}),
       fulfillment: {
         status: 'Cancelled',
         inventory_release_status: 'completed',

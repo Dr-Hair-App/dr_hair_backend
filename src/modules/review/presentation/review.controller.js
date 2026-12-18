@@ -1,5 +1,10 @@
 import { sendSuccess } from '../../../shared/utils/response.js';
 import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
+import {
+  GOOGLE_MAPS_REVIEWS_URL,
+  GOOGLE_REVIEWS_AVERAGE_RATING,
+  VERIFIED_GOOGLE_REVIEWS,
+} from '../data/verified-google-reviews.js';
 
 export class ReviewController {
   constructor({ getReviewsUseCase, createReviewUseCase }) {
@@ -9,6 +14,10 @@ export class ReviewController {
 
   getReviews = async (req, res, next) => {
     try {
+      const source = String(req.query?.source || req.body?.source || '').toLowerCase();
+      if (source === 'google') {
+        return sendSuccess(res, { data: VERIFIED_GOOGLE_REVIEWS });
+      }
       const review_type =
         req.query?.category ||
         req.query?.review_type ||
@@ -23,6 +32,21 @@ export class ReviewController {
       const data = await this.getReviewsUseCase.execute(params);
 
       return sendSuccess(res, { data });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  getGoogleReviews = async (_req, res, next) => {
+    try {
+      return sendSuccess(res, {
+        data: {
+          items: VERIFIED_GOOGLE_REVIEWS,
+          reviews: VERIFIED_GOOGLE_REVIEWS,
+          google_maps_url: GOOGLE_MAPS_REVIEWS_URL,
+          average_rating: GOOGLE_REVIEWS_AVERAGE_RATING,
+        },
+      });
     } catch (err) {
       next(err);
     }

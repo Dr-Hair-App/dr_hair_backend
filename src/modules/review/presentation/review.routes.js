@@ -22,6 +22,7 @@ export const createReviewRouter = ({ reviewController }) => {
   // POST /Review/review_get
   router.post('/review_get', parseFormData, reviewController.getReviews);
   router.get('/review_get', reviewController.getReviews);
+  router.get('/google', reviewController.getGoogleReviews);
   router.post('/create', publicCreateLimiter, parseFormData, validate({ body: createReviewSchema }), reviewController.createReview);
 
   return router;

@@ -272,12 +272,13 @@ export class OrderRepository extends IOrderRepository {
     if (isDatabaseConnected()) {
       const record = await OrderModel.findOne({ $or: [
         { 'fulfillment.awb_code': awb }, { 'fulfillment.tracking_number': awb },
+        { 'fulfillment.shiprocket_return_awb': awb },
       ] }).lean();
       return record ? new Order(record) : null;
     }
     if (!Array.isArray(store.orders)) return null;
     const record = store.orders.find((item) =>
-      item.fulfillment?.awb_code === awb || item.fulfillment?.tracking_number === awb);
+      item.fulfillment?.awb_code === awb || item.fulfillment?.tracking_number === awb || item.fulfillment?.shiprocket_return_awb === awb);
     return record ? new Order(record) : null;
   }
 
@@ -524,6 +525,55 @@ export class OrderRepository extends IOrderRepository {
     };
   }
 
+  // Compare the carrier cursor and fulfillment state in the write itself so
+  // concurrent scans and cancellations cannot overwrite one another.
+  async applyCarrierEvent(order, { event, mappedStatus, isReturn, stale }) {
+    const cursor = 'shiprocket_last_event_id';
+    const previous = order.fulfillment[cursor] || null;
+    const current = order.fulfillment.status;
+    const now = new Date().toISOString();
+    const events = [...(order.fulfillment.shiprocket_events || []), event].slice(-100);
+    const fields = {
+      'fulfillment.shiprocket_events': events,
+      ['fulfillment.' + cursor]: event.event_id,
+      updated_at: now,
+    };
+    if (!stale) {
+      if (event.timestamp) {
+        fields['fulfillment.' + (isReturn ? 'shiprocket_return_last_event_at' : 'shiprocket_last_event_at')] = event.timestamp;
+      }
+      if (isReturn) fields['fulfillment.shiprocket_return_status'] = event.status;
+      else {
+        fields['fulfillment.shiprocket_status'] = event.status;
+        if ([13, 15, 19, 20].includes(event.status_code)) fields['fulfillment.shiprocket_pickup_status'] = event.status;
+        if (mappedStatus !== current) {
+          fields['fulfillment.status'] = mappedStatus;
+          fields.fulfillment_status = mappedStatus;
+          fields.status = mappedStatus;
+          if (mappedStatus === 'Delivered') fields['fulfillment.delivered_at'] = event.timestamp;
+        }
+      }
+    }
+    const cursorField = 'fulfillment.' + cursor;
+    const filter = { order_id: order.order_id, 'fulfillment.status': current,
+      ...(previous ? { [cursorField]: previous } : { $or: [{ [cursorField]: null }, { [cursorField]: '' }] }) };
+    if (isDatabaseConnected()) {
+      const update = { $set: fields };
+      if (mappedStatus !== current && !stale) update.$push = { timeline: { label: 'Carrier update: ' + (event.status || mappedStatus), timestamp: now, done: true } };
+      const saved = await OrderModel.findOneAndUpdate(filter, update, { new: true }).lean();
+      return saved ? new Order(saved) : null;
+    }
+    const record = (store.orders || []).find((item) => item.order_id === order.order_id);
+    if (!record || record.fulfillment?.status !== current ||
+        (record.fulfillment?.[cursor] || null) !== previous) return null;
+    for (const [key, value] of Object.entries(fields)) {
+      if (key.startsWith('fulfillment.')) record.fulfillment[key.slice(12)] = value;
+      else record[key] = value;
+    }
+    if (mappedStatus !== current && !stale) (record.timeline ||= []).push({ label: 'Carrier update: ' + (event.status || mappedStatus), timestamp: now, done: true });
+    return new Order(record);
+  }
+
   async update(orderId, patch) {
     const existing = await this.findById(orderId);
     if (!existing) {
@@ -549,12 +599,27 @@ export class OrderRepository extends IOrderRepository {
     const updated = new Order(updatedData);
 
     if (isDatabaseConnected()) {
-      await OrderModel.findOneAndUpdate(
+      // Write only the requested fields. Replacing the whole order here could
+      // erase a concurrent payment capture or carrier event.
+      const normalized = updated.toJSON();
+      const fields = { updated_at: normalized.updated_at };
+      for (const [key, value] of Object.entries(patch)) {
+        if ((key === 'payment' || key === 'fulfillment') && value) {
+          for (const child of Object.keys(value)) {
+            if (Object.hasOwn(normalized[key], child)) fields[`${key}.${child}`] = normalized[key][child];
+          }
+        } else if (Object.hasOwn(normalized, key)) {
+          fields[key] = normalized[key];
+        }
+      }
+      if (patch.payment && Object.hasOwn(patch.payment, 'payment_status')) fields.payment_status = fields.paymentStatus = normalized.payment.payment_status;
+      if (patch.fulfillment && Object.hasOwn(patch.fulfillment, 'status')) fields.fulfillment_status = fields.status = normalized.fulfillment.status;
+      const saved = await OrderModel.findOneAndUpdate(
         { $or: [{ order_id: existing.order_id }, { id: existing.order_id }] },
-        { $set: updated.toJSON() },
-        { new: true },
-      );
-      return updated;
+        { $set: fields }, { new: true },
+      ).lean();
+      if (!saved) throw new NotFoundError('Order not found');
+      return new Order(saved);
     }
 
     if (!Array.isArray(store.orders)) store.orders = [];

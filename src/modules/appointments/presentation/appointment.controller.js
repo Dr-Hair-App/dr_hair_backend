@@ -1,3 +1,4 @@
+import { creditCancellationRefund } from '../../rewards/RefundWalletCredit.js';
 import { isDatabaseConnected } from '../../../shared/database/database.js';
 import { walletEnabled } from '../../rewards/WalletRepository.js';
 import { BadGatewayError, BadRequestError, ConflictError, NotFoundError } from '../../../shared/errors/index.js';
@@ -859,7 +860,7 @@ export class AppointmentController {
   };
 
   recoverCashfreeRefundEventFromWebhook = async (webhookData) => {
-    const orderId = String(webhookData?.order?.order_id || '').trim();
+    const orderId = String(webhookData?.order?.order_id || webhookData?.refund?.order_id || '').trim();
     const refund = webhookData?.refund || {};
     const refundId = String(refund.cf_refund_id || refund.refund_id || '').trim();
     const amount = Number(refund.refund_amount);
@@ -886,7 +887,7 @@ export class AppointmentController {
     if (refunded + pending > Number(appointment.consultation_fee) + 0.01) {
       throw new BadRequestError('Cashfree appointment refund events exceed the recorded consultation fee.');
     }
-    return this.appointmentRepository.update(appointment.id, {
+    const updated = await this.appointmentRepository.update(appointment.id, {
       payment_status: refunded >= Number(appointment.consultation_fee) ? 'Refunded' : appointment.payment_status,
       refund_id: refundId,
       refund_status: pending > 0 ? 'pending' : stableStatus,
@@ -899,6 +900,12 @@ export class AppointmentController {
       changed_by: 'Cashfree refund webhook',
       starts_at: appointment.starts_at,
     });
+    if (existing?.status !== stableStatus && ['processed', 'failed'].includes(stableStatus)) {
+      await this.notifyPatient({ userId: appointment.userId, appointmentId: appointment.id,
+        title: stableStatus === 'processed' ? 'Appointment refund processed' : 'Appointment refund needs attention',
+        body: stableStatus === 'processed' ? 'Cashfree processed your appointment refund.' : 'Your appointment refund failed. Contact the clinic.' });
+    }
+    return updated;
   };
 
   recoverRefundEventFromWebhook = async (refundEntity, eventType) => {
@@ -965,6 +972,7 @@ export class AppointmentController {
     try {
       const appointment = await this.appointmentRepository.findById(req.params.appointmentId);
       if (!appointment) throw new NotFoundError('Appointment not found.');
+      if (appointment.refund_destination === 'wallet') throw new ConflictError('This refund was routed to the wallet.');
       if (String(appointment.payment_method || '').toLowerCase() !== 'cashfree' ||
           !appointment.payment_transaction_id || !appointment.payment_order_id) {
         throw new BadRequestError('Automatic appointment refunds require a verified Cashfree payment. Record offline refunds in the appointment payment panel.');
@@ -1288,32 +1296,79 @@ export class AppointmentController {
     try {
       const appointment = await this.appointmentRepository.findById(req.params.appointmentId, req.user.id);
       if (!appointment) throw new NotFoundError('Appointment request not found.');
-      if (['Completed', 'Cancelled', 'No show'].includes(appointment.status)) throw new BadRequestError('This appointment can no longer be changed.');
       const action = req.body?.action;
-      let patch;
-      let event;
-      if (action === 'cancel') {
-        const cancellationReason = String(req.body?.reason || req.body?.cancellation_reason || 'Cancelled by patient').trim().slice(0, 500);
-        patch = {
-          status: 'Cancelled',
-          cancellation_reason: cancellationReason,
-          cancelled_by: appointment.patient_code || 'Patient',
-          cancelled_at: new Date(),
-          ...(appointment.payment_method === 'Wallet' ? { payment_status: 'Refunded' } : {}),
-        };
-        event = { action: `cancelled by patient · Reason: ${cancellationReason}`, status: 'Cancelled', changed_by: appointment.patient_code || 'Patient' };
-      } else if (action === 'reschedule') {
-        const starts_at = normalizeStartsAt(req.body?.starts_at);
-        await this.validateSlot(starts_at, { patientRequest: true, exceptId: appointment.id });
-        const schedule = await this.getScheduleConfig();
-        patch = { starts_at, timezone: schedule?.timezone || appointment.timezone || 'Asia/Kolkata', status: 'Requested' };
-        event = { action: 'rescheduled by patient', status: 'Requested', starts_at, changed_by: appointment.patient_code || 'Patient' };
-      } else throw new BadRequestError('action must be cancel or reschedule.');
-      const updated = await this.appointmentRepository.update(appointment.id, patch, event, req.user.id);
-      await this.patientActivityRepository.record({ userId: req.user.id, patientCode: appointment.patient_code, type: 'appointment', title: action === 'cancel' ? 'Appointment cancelled' : 'Appointment rescheduled', summary: patch.starts_at || appointment.starts_at, actor: 'Patient app', metadata: { appointment_id: appointment.id } });
+      const destination = req.body?.refund_destination || null;
+      const resume = action === 'cancel' && appointment.status === 'Cancelled' &&
+        appointment.refund_status === 'requested' && appointment.refund_destination === destination;
+      if (['Completed', 'Cancelled', 'No show'].includes(appointment.status) && !resume) {
+        throw new BadRequestError('This appointment can no longer be changed.');
+      }
+      const cashfreePaid = String(appointment.payment_method).toLowerCase() === 'cashfree' &&
+        appointment.payment_status === 'Paid' && !!appointment.payment_order_id;
+      if (action === 'cancel' && cashfreePaid && !resume &&
+          (Number(appointment.refund_amount) > 0 || Number(appointment.refund_pending_amount) > 0 || appointment.refund_status === 'pending')) {
+        throw new ConflictError('This appointment already has a refund in progress. Contact the clinic.');
+      }
+      if (action === 'cancel' && cashfreePaid && !['wallet', 'original'].includes(destination)) {
+        throw new BadRequestError('Choose a refund destination for this paid appointment.');
+      }
+      if (action === 'cancel' && cashfreePaid && destination === 'wallet' && (!walletEnabled() || !isDatabaseConnected())) {
+        throw new BadRequestError('Wallet refunds are unavailable. Choose the original payment method.');
+      }
+      let updated = appointment;
+      if (!resume) {
+        let patch, event;
+        if (action === 'cancel') {
+          const reason = String(req.body?.reason || req.body?.cancellation_reason || 'Cancelled by patient').trim().slice(0, 500);
+          patch = {
+            status: 'Cancelled', cancellation_reason: reason, cancelled_by: appointment.patient_code || 'Patient',
+            cancelled_at: new Date(),
+            ...(appointment.payment_method === 'Wallet' ? { payment_status: 'Refunded' } : {}),
+            ...(cashfreePaid ? { refund_destination: destination, refund_status: 'requested' } : {}),
+          };
+          event = { action: 'Cancelled by patient', status: 'Cancelled', changed_by: appointment.patient_code || 'Patient' };
+        } else if (action === 'reschedule') {
+          const starts_at = normalizeStartsAt(req.body?.starts_at);
+          await this.validateSlot(starts_at, { patientRequest: true, exceptId: appointment.id });
+          const schedule = await this.getScheduleConfig();
+          patch = { starts_at, timezone: schedule?.timezone || appointment.timezone || 'Asia/Kolkata', status: 'Requested' };
+          event = { action: 'Rescheduled by patient', status: 'Requested', starts_at, changed_by: appointment.patient_code || 'Patient' };
+        } else throw new BadRequestError('action must be cancel or reschedule.');
+        updated = await this.appointmentRepository.update(appointment.id, patch, event, req.user.id);
+      }
+      if (action === 'cancel' && updated.refund_status === 'requested' && updated.refund_destination) {
+        const amount = Number(updated.consultation_fee);
+        let refund;
+        if (updated.refund_destination === 'wallet') {
+          const id = await creditCancellationRefund({ userId: req.user.id, kind: 'appointment',
+            entityId: updated.id, amountPaise: Math.round(amount * 100) });
+          refund = { id, status: 'processed' };
+        } else {
+          if (!this.paymentGatewayService?.refundCapturedPayment) throw new BadGatewayError('Refund service is unavailable. Retry the cancellation refund.');
+          const receipt = `apt_${createHash('sha256').update(`${updated.id}:0.00:${amount.toFixed(2)}`).digest('hex').slice(0, 28)}`;
+          refund = await this.paymentGatewayService.refundCapturedPayment({
+            orderId: updated.payment_order_id, paymentId: updated.payment_transaction_id,
+            amount, reason: 'Patient cancellation', receipt,
+          });
+          if (refund.status === 'failed') throw new BadGatewayError('Cashfree rejected the refund. Contact the clinic.');
+        }
+        updated = await this.appointmentRepository.update(updated.id, {
+          payment_status: refund.status === 'processed' ? 'Refunded' : 'Paid',
+          refund_id: refund.id, refund_status: refund.status, refund_amount: refund.status === 'processed' ? amount : 0,
+          refund_pending_amount: refund.status === 'pending' ? amount : 0,
+          refunds: [{ id: refund.id, amount, currency: 'INR', status: refund.status, destination: updated.refund_destination }],
+        }, { action: `Cancellation refund ${refund.status}`, status: 'Cancelled', changed_by: 'System' }, req.user.id);
+      }
+      await this.patientActivityRepository?.record({ userId: req.user.id, patientCode: appointment.patient_code,
+        type: 'appointment', title: action === 'cancel' ? 'Appointment cancelled' : 'Appointment rescheduled',
+        summary: updated.starts_at, actor: 'Patient app', metadata: { appointment_id: appointment.id } });
+      if (action === 'cancel') await this.notifyPatient({ userId: req.user.id, appointmentId: appointment.id,
+        title: updated.refund_status === 'processed' ? 'Appointment refund processed' : updated.refund_status === 'pending' ? 'Appointment refund pending' : 'Appointment cancelled',
+        body: updated.refund_status === 'processed' ? 'Your appointment refund was processed.' :
+          updated.refund_status === 'pending' ? 'Cashfree is processing your appointment refund.' : 'Your appointment was cancelled.' });
       const patient = await this.userRepository.findById(appointment.userId);
       this.invalidateAvailabilityCache();
-      return sendSuccess(res, { message: action === 'cancel' ? 'Appointment request cancelled.' : 'Reschedule request sent to the clinic.', data: this.serialize(updated, patient) });
+      return sendSuccess(res, { message: action === 'cancel' ? 'Appointment cancelled.' : 'Appointment rescheduled.', data: this.serialize(updated, patient) });
     } catch (error) { next(error); }
   };
 

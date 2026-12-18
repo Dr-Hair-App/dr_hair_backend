@@ -33,6 +33,7 @@ const BANNER_ENUM_FIELDS = {
   contentAlignment: ['left', 'center', 'right'],
   ctaPosition: ['below_text', 'bottom_left', 'bottom_center', 'bottom_right', 'custom'],
   bannerPlacement: ['Home hero', 'Home card'],
+  animationPreset: ['none', 'fade', 'slide_up', 'scale', 'fade_slide'],
 };
 
 const BANNER_NUMERIC_RANGES = {
@@ -42,9 +43,12 @@ const BANNER_NUMERIC_RANGES = {
   gradientCenterX: { min: 0, max: 100 },
   gradientCenterY: { min: 0, max: 100 },
   heightPercent: { min: 18, max: 52 },
+  animationDurationMs: { min: 0, max: 1200 },
+  animationDelayMs: { min: 0, max: 1500 },
 };
 
 const STANDARD_TEXT_LAYERS = new Set(['badge', 'title', 'subtitle', 'cta']);
+const BANNER_INTEGER_FIELDS = new Set(['animationDurationMs', 'animationDelayMs']);
 const LAYER_FIT_VALUES = ['cover', 'contain'];
 
 const isBlank = (value) => value === undefined || value === null || value === '';
@@ -103,7 +107,7 @@ const metadataSchema = z.record(z.string(), z.unknown()).superRefine((metadata, 
   for (const [field, { min, max }] of Object.entries(BANNER_NUMERIC_RANGES)) {
     const value = metadata[field];
     if (isBlank(value)) continue;
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (BANNER_INTEGER_FIELDS.has(field) && !Number.isInteger(value))) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: [field],
@@ -130,6 +134,21 @@ const metadataSchema = z.record(z.string(), z.unknown()).superRefine((metadata, 
 
         const isImageLayer = layerId === 'image';
         const isStandardTextLayer = STANDARD_TEXT_LAYERS.has(layerId);
+        if (/^extra[1-3]$/.test(layerId) && layerValue.kind != null) {
+          const issue = (key, message) => context.addIssue({
+            code: z.ZodIssueCode.custom, path: ['layers', layerId, key], message,
+          });
+          if (!['text', 'image'].includes(layerValue.kind)) issue('kind', 'Layer kind must be text or image.');
+          if (layerValue.kind === 'text' && (typeof layerValue.text !== 'string' || !layerValue.text.trim() || layerValue.text.length > 200)) {
+            issue('text', 'Layer text must contain 1–200 characters.');
+          }
+          if (layerValue.kind === 'image' && (typeof layerValue.src !== 'string' || !/^https:\/\//i.test(layerValue.src))) {
+            issue('src', 'Layer image must use an HTTPS URL.');
+          }
+          if (layerValue.color != null && (typeof layerValue.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(layerValue.color))) {
+            issue('color', 'Layer color must be a six-digit hex color.');
+          }
+        }
         const posMin = isStandardTextLayer ? 0 : -100;
         const sizeMax = isImageLayer ? 200 : isStandardTextLayer ? 100 : 200;
 

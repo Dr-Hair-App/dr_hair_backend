@@ -1,7 +1,7 @@
 import { walletBalance, walletEnabled } from '../../rewards/WalletRepository.js';
 import { getInviteeDiscount, isReferralGift } from '../../rewards/RewardsRepository.js';
 import { Order, OrderItem } from '../domain/Order.js';
-import { BadRequestError, NotFoundError, ConflictError } from '../../../shared/errors/index.js';
+import { BadRequestError, NotFoundError, ConflictError, ServiceUnavailableError } from '../../../shared/errors/index.js';
 import { calculateCouponDiscount } from '../domain/CouponRules.js';
 
 export class CheckoutUseCase {
@@ -13,6 +13,7 @@ export class CheckoutUseCase {
     cartRepository,
     paymentGatewayService,
     getShippingQuoteUseCase,
+    shiprocketService,
     couponRepository,
     auditEventRepository,
   }) {
@@ -23,6 +24,7 @@ export class CheckoutUseCase {
     this.cartRepository = cartRepository;
     this.paymentGatewayService = paymentGatewayService;
     this.getShippingQuoteUseCase = getShippingQuoteUseCase;
+    this.shiprocketService = shiprocketService;
     this.couponRepository = couponRepository;
     this.auditEventRepository = auditEventRepository;
   }
@@ -63,6 +65,7 @@ export class CheckoutUseCase {
         if (existing.payment.payment_status === 'Paid') {
           return { order: existing, paymentIntent: null, idempotentReplay: true };
         }
+        if (existing.payment.gateway === 'cashfree') this.paymentGatewayService.assertOrderEnvironment?.(existing.payment.gateway_environment);
         const intent = existing.payment.gateway === 'cashfree'
           ? (existing.payment.payment_intent_id
             ? {
@@ -74,7 +77,7 @@ export class CheckoutUseCase {
                 currency: 'INR',
                 status: 'ACTIVE',
                 gateway: 'cashfree',
-                environment: process.env.CASHFREE_ENV || 'TEST',
+                environment: this.paymentGatewayService.environment || 'TEST',
               }
             : await this.paymentGatewayService.createPaymentIntent({
                 orderId: existing.order_id,
@@ -97,6 +100,15 @@ export class CheckoutUseCase {
           paymentIntent: intent,
           idempotentReplay: true,
         };
+      }
+    }
+
+    // A live payment deployment must never accept an order using simulated
+    // delivery quotes or a disabled carrier account.
+    if (this.paymentGatewayService?.environment === 'PRODUCTION') {
+      const carrier = this.shiprocketService?.getConfiguration();
+      if (!carrier?.configured || carrier.environment !== 'production' || carrier.testMode || !carrier.webhookConfigured) {
+        throw new ServiceUnavailableError('Live checkout requires a configured live delivery service and webhook secret.');
       }
     }
 
@@ -284,6 +296,7 @@ export class CheckoutUseCase {
       },
       payment: {
         gateway: paymentGateway,
+        ...(paymentGateway === 'cashfree' ? { gateway_environment: this.paymentGatewayService.environment || 'TEST' } : {}),
         payment_status: paymentGateway === 'cod' ? 'Pending' : 'Pending',
       },
       fulfillment: {

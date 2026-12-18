@@ -42,3 +42,16 @@ test('review media upload also records the current optimization result', async (
   assert.equal(body.media_assets.processingStatus, 'lossless_webp');
   assert.equal(body.media_assets.variants[0].compressed, true);
 });
+
+test('standalone content image selects optimized metadata and rejects incomplete uploads', async () => {
+  const { uploadedAssets } = await import('../src/shared/middlewares/admin-content-media-upload.middleware.js');
+  assert.equal(uploadedAssets({ files: {} }), null);
+  assert.throws(() => uploadedAssets({ files: { files: [{ secureUrl: '/missing-key' }] } }));
+  const result = uploadedAssets({ files: { files: [
+    { secureUrl: '/original.png', key: 'original.png', format: 'png', bytes: 1000 },
+    { secureUrl: '/small.webp', key: 'small.webp', format: 'webp', bytes: 500, compressed: true, processingStatus: 'lossless_webp' },
+  ] } });
+  assert.equal(result.imageUrl, '/small.webp');
+  assert.equal(result.mediaAssets.originalPublicId, 'original.png');
+  assert.equal(result.mediaAssets.variants.length, 2);
+});

@@ -392,9 +392,13 @@ export class GeminiAiService {
             reason: modelRecommendation.reason || 'Your answers need a clinician review before the Assistant can suggest a care plan.',
           };
         }
+        const wantsProducts = modelRecommendation?.type === 'products';
         return {
-          ...safetyRecommendation,
+          type: wantsProducts ? 'products' : 'self_care',
           is_critical: false,
+          reason: wantsProducts
+            ? 'Optional hair-care products may support a simple daily care routine.'
+            : 'Your answers support starting with simple daily scalp care.',
         };
       })();
       const isClinicianPriority = nextStepRecommendation.type === 'doctor_appointment';
@@ -409,7 +413,16 @@ export class GeminiAiService {
         // Plans are generated only after the patient taps their explicit CTA.
         diet_plan: {},
         lifestyle_guidance: parsedData.lifestyle_guidance || {},
-        recommended_regimen: { summary: '', daily_steps: [], target_products: [] },
+        recommended_regimen: {
+          summary: '',
+          daily_steps: [],
+          target_products: nextStepRecommendation.type === 'products' && Array.isArray(parsedData.recommended_regimen?.target_products)
+            ? [...new Set(parsedData.recommended_regimen.target_products
+              .map((target) => String(target?.category || '').trim().toLowerCase())
+              .filter((category) => ['hair care', 'serums'].includes(category)))]
+              .map((category) => ({ category: category === 'hair care' ? 'Hair Care' : 'Serums' }))
+            : [],
+        },
         next_step_recommendation: nextStepRecommendation,
         generated_by: `Dr. Hair Assistant (${activeModel})`,
         generated_at: new Date().toISOString(),
@@ -638,7 +651,7 @@ Return a single strictly valid JSON object matching this schema exactly:
     { "angle": "<one supplied attached-image angle>", "status": "hairDetected | notHair | lowClarity", "is_hair": true | false, "confidence": 0.9 }
   ],
   "next_step_recommendation": {
-    "type": "doctor_appointment | products",
+    "type": "doctor_appointment | self_care | products",
     "reason": "<Brief reason based only on the patient's answers; never present this as a diagnosis>"
   },
   "root_causes": [
@@ -655,12 +668,12 @@ Return a single strictly valid JSON object matching this schema exactly:
     "oiling_rules": ["<Rule 1 regarding oiling frequency & dandruff management>", "<Rule 2>"],
     "sleep_and_stress": ["<Practical action 1>", "<Practical action 2>"]
   },
-  "recommended_regimen": { "summary": "", "daily_steps": [], "target_products": [] }
+  "recommended_regimen": { "summary": "", "daily_steps": [], "target_products": [{ "category": "Hair Care | Serums" }] }
 }
 
 NEXT-STEP DECISION:
 - Use type "doctor_appointment" when the answers report patchy hair loss, sudden or rapidly increasing shedding, scalp pain/burning/sores/bleeding, advanced reported thinning, or symptoms whose cause needs clinical assessment. State the reason in calm, non-alarmist language.
-- Otherwise use the existing type "products" to mean a self-care pathway with practical daily steps; products are optional supporting choices, never the primary treatment or the only next step.
+- Otherwise choose "self_care" for general daily care, or "products" only if an optional hair-care category is relevant to the reported answers. For products return only applicable categories from Hair Care or Serums in target_products; otherwise return an empty array. Products never replace clinical care.
 - Make the next step fit the patient's reported condition and realistic care options. When clinician assessment is needed, prioritize the appointment/review path. Do not imply that AI guidance or catalog items provide a complete treatment.
 - Suggest only broad categories from Hair Care or Serums; never suggest supplements, medicines, prescriptions, or branded products. The app matches broad categories to the active in-stock catalog.
 - Never infer a diagnosis from a photo or questionnaire, and never recommend prescription treatment or supplement dosing.

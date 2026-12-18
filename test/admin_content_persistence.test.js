@@ -133,6 +133,8 @@ describe('Admin content persistence and permissions', () => {
       contentAlignment: 'left',
       layers: {
         title: { x: 6, y: 33, width: 45, height: 27, z: 3, visible: true },
+        extra1: { x: 12, y: 12, width: 40, height: 20, z: 6, visible: true, kind: 'text', text: 'New offer', color: '#19375e' },
+        extra2: { x: 50, y: 10, width: 40, height: 50, z: 7, visible: true, kind: 'image', src: 'https://example.test/offer.webp' },
       },
     };
     const created = await api('/admin/content', {
@@ -416,6 +418,9 @@ describe('Admin content persistence and permissions', () => {
       { label: 'invalid contentAlignment', metadata: { contentAlignment: 'justify' } },
       { label: 'invalid ctaPosition', metadata: { ctaPosition: 'top_right' } },
       { label: 'invalid bannerPlacement', metadata: { bannerPlacement: 'Home footer' } },
+      { label: 'invalid animationPreset', metadata: { animationPreset: 'bounce' } },
+      { label: 'animation duration above max', metadata: { animationDurationMs: 1201 } },
+      { label: 'animation delay below min', metadata: { animationDelayMs: -1 } },
       { label: 'gradientAngle below min', metadata: { gradientAngle: -1 } },
       { label: 'gradientAngle above max', metadata: { gradientAngle: 361 } },
       { label: 'gradientStopStart below min', metadata: { gradientStopStart: -0.1 } },
@@ -432,6 +437,9 @@ describe('Admin content persistence and permissions', () => {
       { label: 'image layer invalid fit', metadata: { layers: { image: { fit: 'fill' } } } },
       { label: 'layer non-boolean visible', metadata: { layers: { badge: { visible: 'yes' } } } },
       { label: 'layer negative z', metadata: { layers: { subtitle: { z: -1 } } } },
+      { label: 'extra layer invalid kind', metadata: { layers: { extra1: { kind: 'video' } } } },
+      { label: 'extra layer insecure image', metadata: { layers: { extra1: { kind: 'image', src: 'http://example.test/a.png' } } } },
+      { label: 'extra layer empty text', metadata: { layers: { extra1: { kind: 'text', text: '' } } } },
     ];
 
     for (const testCase of invalidCases) {

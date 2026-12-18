@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { createHash } from 'node:crypto';
+import { BadRequestError } from '../../../shared/errors/index.js';
 import { authenticateToken } from '../../../shared/middlewares/auth.middleware.js';
 import { requireAdmin, requireSuperAdmin, requirePermission, requireAnyPermission } from '../../../shared/middlewares/admin.middleware.js';
 import { uploadClinicalReportFile } from '../../../shared/middlewares/clinical-report-upload.middleware.js';
@@ -9,6 +10,7 @@ import {
   cleanupAdminContentUploadOnError,
   parseAdminContentPayload,
   uploadAdminContentMedia,
+  uploadedAssets,
   validateAdminContentUpload,
 } from '../../../shared/middlewares/admin-content-media-upload.middleware.js';
 import { validate } from '../../../shared/validators/validate.middleware.js';
@@ -90,6 +92,7 @@ export const createAdminRouter = ({ adminController, notificationController, vid
   // Payments & Received Financials
   router.get('/payments', requireAnyPermission('bookings.manage', 'orders.manage', 'analytics.view'), adminController.listReceivedPayments);
   if (commerceController) {
+    router.get('/commerce/readiness', requireAnyPermission('orders.manage', 'bookings.manage', 'analytics.view'), (req, res, next) => commerceController.getReadiness(req, res, next));
     router.get('/commerce/sales-report', requireAnyPermission('orders.manage', 'analytics.view'), (req, res, next) => commerceController.getSalesReport(req, res, next));
   }
 
@@ -187,6 +190,14 @@ export const createAdminRouter = ({ adminController, notificationController, vid
   router.get('/notifications/audience-count', requireAnyPermission('notifications.manage'), notificationController.previewAudience);
   router.post('/notifications/campaigns/:id/cancel', requireAnyPermission('notifications.manage'), notificationController.cancelCampaign);
   router.post('/media/videos/youtube', requireAnyPermission('content.edit', 'content.publish'), videoController.addYouTubeVideo);
+  router.post('/media/content-image', requirePermission('content.edit'), enforceUploadRequestSize, uploadAdminContentMedia, (req, res, next) => {
+    try {
+      if ((req.files?.file || []).length || (req.files?.files || []).length !== 1) throw new BadRequestError('Choose one image to upload.');
+      const asset = uploadedAssets(req);
+      if (!asset) throw new BadRequestError('Choose an image to upload.');
+      res.status(201).json({ status: 'success', data: asset });
+    } catch (error) { next(error); }
+  }, cleanupAdminContentUploadOnError);
   router.get('/media/videos', requireAnyPermission('content.edit', 'content.publish', 'media.upload'), videoController.listAdmin);
   router.put('/media/videos/:publicId', requireAnyPermission('content.edit', 'content.publish'), videoController.updateVideo);
   router.patch('/media/videos/:publicId', requireAnyPermission('content.edit', 'content.publish'), videoController.updateVideo);

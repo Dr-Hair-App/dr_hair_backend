@@ -1,23 +1,47 @@
 import crypto from 'crypto';
 import { BadGatewayError, BadRequestError, ServiceUnavailableError } from '../../../shared/errors/index.js';
+import { getWorkerBindings } from '../../../shared/database/runtime.js';
 
 const CASHFREE_SANDBOX_URL = 'https://sandbox.cashfree.com/pg';
+const CASHFREE_LIVE_URL = 'https://api.cashfree.com/pg';
 const CASHFREE_API_VERSION = '2026-01-01';
+
+function paymentReturnUrl(orderId) {
+  const configured = getWorkerBindings()?.WEB_APP_PUBLIC_URL || process.env.WEB_APP_PUBLIC_URL || 'https://portal.drhairindia.com';
+  const origin = new URL(configured);
+  if (origin.username || origin.password || !['https:', 'http:'].includes(origin.protocol) ||
+      (origin.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(origin.hostname))) {
+    throw new ServiceUnavailableError('Payment return URL is not configured correctly.');
+  }
+  const url = new URL('/payment/callback', origin.origin);
+  url.searchParams.set('order_id', String(orderId));
+  return url.toString();
+}
 
 export class CashfreePaymentGatewayService {
   constructor({
     appId,
     secretKey,
-    environment = 'TEST',
-    webhookUrl = process.env.CASHFREE_WEBHOOK_URL || '',
+    environment = getWorkerBindings()?.CASHFREE_ENV || process.env.CASHFREE_ENV || 'TEST',
+    liveEnabled = getWorkerBindings()?.CASHFREE_LIVE_PAYMENTS_ENABLED || process.env.CASHFREE_LIVE_PAYMENTS_ENABLED || '',
+    webhookUrl = getWorkerBindings()?.CASHFREE_WEBHOOK_URL || process.env.CASHFREE_WEBHOOK_URL || '',
     apiVersion = CASHFREE_API_VERSION,
     fetchImpl = globalThis.fetch,
   } = {}) {
-    this.appId = appId || process.env.CASHFREE_App_ID || process.env.CASHFREE_APP_ID || process.env.CASHFREE_CLIENT_ID || '';
-    this.secretKey = secretKey || process.env.CASHFREE_KEY_SECRET || process.env.CASHFREE_SECRET_KEY || process.env.CASHFREE_CLIENT_SECRET || '';
-    // This migration is intentionally restricted to Cashfree sandbox. A
-    // production gateway cannot be selected by an environment typo.
-    this.environment = 'TEST';
+    this.environment = String(environment).trim().toUpperCase();
+    if (!['TEST', 'PRODUCTION'].includes(this.environment)) {
+      throw new ServiceUnavailableError('Invalid Cashfree environment.');
+    }
+    if (this.environment === 'PRODUCTION' && String(liveEnabled).toLowerCase() !== 'true') {
+      throw new ServiceUnavailableError('Live Cashfree payments require explicit enablement.');
+    }
+    const bindings = getWorkerBindings() || {};
+    this.appId = this.environment === 'PRODUCTION'
+      ? (bindings.CASHFREE_LIVE_APP_ID || process.env.CASHFREE_LIVE_APP_ID || '')
+      : (appId || bindings.CASHFREE_App_ID || bindings.CASHFREE_APP_ID || process.env.CASHFREE_App_ID || process.env.CASHFREE_APP_ID || process.env.CASHFREE_CLIENT_ID || '');
+    this.secretKey = this.environment === 'PRODUCTION'
+      ? (bindings.CASHFREE_LIVE_KEY_SECRET || process.env.CASHFREE_LIVE_KEY_SECRET || '')
+      : (secretKey || bindings.CASHFREE_KEY_SECRET || process.env.CASHFREE_KEY_SECRET || process.env.CASHFREE_SECRET_KEY || process.env.CASHFREE_CLIENT_SECRET || '');
     this.webhookUrl = webhookUrl;
     this.apiVersion = apiVersion;
     // Cloudflare's global fetch must retain globalThis as its receiver. Storing
@@ -28,21 +52,41 @@ export class CashfreePaymentGatewayService {
   }
 
   get effectiveAppId() {
+    if (this.environment === 'PRODUCTION') return this.appId;
     return this.appId || process.env.CASHFREE_App_ID || process.env.CASHFREE_APP_ID || process.env.CASHFREE_CLIENT_ID || '';
   }
 
   get effectiveSecretKey() {
+    if (this.environment === 'PRODUCTION') return this.secretKey;
     return this.secretKey || process.env.CASHFREE_KEY_SECRET || process.env.CASHFREE_SECRET_KEY || process.env.CASHFREE_CLIENT_SECRET || '';
   }
 
   getBaseUrl() {
-    return CASHFREE_SANDBOX_URL;
+    return this.environment === 'PRODUCTION' ? CASHFREE_LIVE_URL : CASHFREE_SANDBOX_URL;
+  }
+
+  assertOrderEnvironment(recordedEnvironment) {
+    // Orders created before environment tracking were sandbox-only.
+    const recorded = String(recordedEnvironment || 'TEST').toUpperCase();
+    if (recorded !== this.environment) {
+      throw new BadRequestError('This payment belongs to a different Cashfree environment. Contact support.');
+    }
   }
 
   assertConfigured() {
+    if (this.environment === 'PRODUCTION') {
+      const publicUrl = getWorkerBindings()?.WEB_APP_PUBLIC_URL || process.env.WEB_APP_PUBLIC_URL;
+      for (const value of [this.webhookUrl, publicUrl]) {
+        let url;
+        try { url = new URL(value); } catch { throw new ServiceUnavailableError('Live Cashfree callback URLs must be configured.'); }
+        if (url.protocol !== 'https:' || url.username || url.password) {
+          throw new ServiceUnavailableError('Live Cashfree callback URLs must use HTTPS.');
+        }
+      }
+    }
     if (!this.effectiveAppId || !this.effectiveSecretKey) {
       throw new ServiceUnavailableError(
-        'Cashfree payments are not configured. Add CASHFREE_App_ID and CASHFREE_KEY_SECRET to the backend environment.',
+        this.environment === 'PRODUCTION' ? 'Live Cashfree credentials are not configured.' : 'Cashfree payments are not configured. Add CASHFREE_App_ID and CASHFREE_KEY_SECRET to the backend environment.',
         null,
         'CASHFREE_NOT_CONFIGURED',
       );
@@ -70,7 +114,7 @@ export class CashfreePaymentGatewayService {
         customer_email: String(customer.email || 'care@drhairindia.com').slice(0, 100),
       },
       order_meta: {
-        return_url: metadata?.return_url || `https://drhairindia.com/payment/callback?order_id=${encodeURIComponent(orderId)}`,
+        return_url: metadata?.return_url || paymentReturnUrl(orderId),
         // Cashfree only sends payment lifecycle webhooks when a notify URL is
         // present on the order or the dashboard has an endpoint configured.
         // Keep the URL deployment-specific so sandbox events never default to
@@ -228,7 +272,14 @@ export class CashfreePaymentGatewayService {
       (!paymentId || String(paymentId) === String(targetOrderId) ||
         String(payment.cf_payment_id || payment.payment_id) === String(paymentId)));
     if (orderStatus !== 'PAID' || !successfulPayment) {
-      throw new BadRequestError(`Cashfree payment is not paid (current status: ${orderStatus || 'PENDING'}).`);
+      // Report terminal failure only when no attempt is still processing.
+      const statuses = payments.map((payment) => String(payment.payment_status || '').toUpperCase());
+      const attemptStatus = statuses.some((status) => ['PENDING', 'SUCCESS', 'FLAGGED'].includes(status))
+        ? 'PENDING'
+        : statuses.length && statuses.every((status) => ['FAILED', 'USER_DROPPED', 'CANCELLED'].includes(status))
+          ? 'FAILED'
+          : statuses.length === 0 ? 'NOT_ATTEMPTED' : 'PENDING';
+      throw new BadRequestError(`Cashfree payment is not paid (current status: ${orderStatus || 'PENDING'}; attempt: ${attemptStatus}).`);
     }
     if (Number(successfulPayment.payment_amount) !== Number(expectedAmount) ||
         (successfulPayment.payment_currency && successfulPayment.payment_currency !== currency)) {
@@ -255,10 +306,19 @@ export class CashfreePaymentGatewayService {
       refund_speed: 'STANDARD',
     };
 
-    const refund = await this.request(`/orders/${encodeURIComponent(targetOrderId)}/refunds`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    });
+    let refund;
+    try {
+      refund = await this.request(`/orders/${encodeURIComponent(targetOrderId)}/refunds`, {
+        method: 'POST', body: JSON.stringify(body),
+      });
+    } catch (error) {
+      if (!refundId) throw error;
+      // A timed-out submission may already exist at Cashfree. Reconcile the same ID.
+      try {
+        refund = await this.request(`/orders/${encodeURIComponent(targetOrderId)}/refunds/${encodeURIComponent(refId)}`, { method: 'GET' });
+        if (String(refund.refund_id) !== refId || Number(refund.refund_amount) !== Number(amount)) throw error;
+      } catch { throw error; }
+    }
 
     return {
       id: refund.cf_refund_id || refund.refund_id || refId,

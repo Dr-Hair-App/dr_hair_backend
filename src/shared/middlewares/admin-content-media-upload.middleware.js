@@ -12,7 +12,7 @@ export const uploadAdminContentMedia = (req, res, next) => {
   uploadMediaFiles(req, res, next);
 };
 
-const uploadedAssets = (req, previousAssets = {}) => {
+export const uploadedAssets = (req, previousAssets = {}) => {
   const files = req.files?.files || [];
   if (!files.length) return null;
   const assets = files.map((file) => ({
@@ -69,7 +69,7 @@ export const parseAdminContentPayload = (kind) => (req, res, next) => {
 };
 
 export const cleanupUploadedAdminContentMedia = async (req) => {
-  const files = req.files?.files || [];
+  const files = [...(req.files?.files || []), ...(req.files?.file || [])];
   await Promise.all(files.map(async (file) => {
     if (!file.key) return;
     for (const bucket of getBucketsForKey(file.key)) {

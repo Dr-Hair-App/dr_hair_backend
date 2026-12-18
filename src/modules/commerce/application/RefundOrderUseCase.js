@@ -16,6 +16,11 @@ export class RefundOrderUseCase {
       throw new NotFoundError(`Order not found: ${cleanOrderId}`);
     }
 
+    if (order.payment.gateway === 'cashfree') this.paymentGatewayService.assertOrderEnvironment?.(order.payment.gateway_environment);
+
+    if (order.payment.refund_destination === 'wallet') {
+      throw new ConflictError('This refund was routed to the wallet.');
+    }
     if (order.payment.gateway !== 'cashfree' || !order.payment.transaction_id) {
       throw new BadRequestError('Automatic refunds are available only for orders with a captured online payment. Process COD or offline refunds through the original payment method.');
     }

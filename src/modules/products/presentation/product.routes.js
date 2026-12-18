@@ -14,7 +14,7 @@ export function createProductRouters({ productController }) {
   adminRouter.use(authenticateToken, requireAnyPermission('products.manage', 'super_admin'));
   adminRouter.get('/categories', productController.listCategories);
   adminRouter.get('/', productController.listAdmin);
-  adminRouter.get('/:id', productController.getById);
+  adminRouter.get('/:id', productController.getAdminById);
   adminRouter.post('/', enforceUploadRequestSize, uploadProductImages, productController.create);
   adminRouter.patch('/:id', enforceUploadRequestSize, uploadProductImages, productController.update);
   adminRouter.delete('/:id', productController.delete);

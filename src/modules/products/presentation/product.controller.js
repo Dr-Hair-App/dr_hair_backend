@@ -1,7 +1,14 @@
 import { sendSuccess } from '../../../shared/utils/response.js';
-import { BadRequestError } from '../../../shared/errors/index.js';
+import { BadRequestError, NotFoundError } from '../../../shared/errors/index.js';
 import { cleanupUploadedProductFiles } from '../application/product-media-input.js';
 import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
+
+// Public catalog responses must never disclose internal procurement costs.
+function publicProduct(product) {
+  if (!product) return product;
+  const { unit_cost, unitCost, ...visible } = product;
+  return visible;
+}
 
 function getProductPayload(req) {
   if (!req.is('multipart/form-data')) return req.body || {};
@@ -72,14 +79,14 @@ export class ProductController {
         rootCause: root_cause || rootCause,
         search: search || q,
         inStock: in_stock !== undefined ? in_stock === 'true' : inStock !== undefined ? inStock === 'true' : undefined,
-        status: status || 'active',
+        status: 'active',
         page,
         limit,
       });
 
       return sendSuccess(res, {
         message: 'Products retrieved successfully.',
-        data: result,
+        data: { ...result, items: (result.items || []).map(publicProduct) },
       });
     } catch (error) {
       next(error);
@@ -119,13 +126,21 @@ export class ProductController {
     try {
       const { id } = req.params;
       const product = await this.getProductByIdUseCase.execute({ id });
+      if (String(product.status).toLowerCase() !== 'active') throw new NotFoundError('Product not found.');
       return sendSuccess(res, {
         message: 'Product retrieved successfully.',
-        data: product,
+        data: publicProduct(product),
       });
     } catch (error) {
       next(error);
     }
+  };
+
+  getAdminById = async (req, res, next) => {
+    try {
+      const product = await this.getProductByIdUseCase.execute({ id: req.params.id });
+      return sendSuccess(res, { message: 'Product retrieved successfully.', data: product });
+    } catch (error) { next(error); }
   };
 
   create = async (req, res, next) => {

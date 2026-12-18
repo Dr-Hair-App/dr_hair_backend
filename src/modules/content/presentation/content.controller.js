@@ -4,6 +4,7 @@ import { LEGAL_POLICIES } from '../infrastructure/legalPoliciesData.js';
 import { hasPermission } from '../../../shared/utils/admin-permissions.js';
 import { bumpCatalogCacheVersion } from '../../../shared/cache/catalog-cache-version.js';
 import { randomUUID } from 'node:crypto';
+import { validateSduiLayers } from '../domain/sdui-layer-validation.js';
 
 export class ContentController {
   constructor({ contentRepository, auditEventRepository = null, homeLayoutRepository = null }) {
@@ -89,17 +90,24 @@ export class ContentController {
         res.set('CDN-Cache-Control', 'no-store');
         res.set('Cloudflare-CDN-Cache-Control', 'no-store');
         if (req.get('if-none-match') === etag) return res.status(304).end();
-        return sendSuccess(res, { data: { schema_version: 1, revision: Number(active?.revision || 0), platform, surface, locale, valid_until: validUntil, sections } });
+        const schemaVersion = sections.some((section) => section.type === 'dialog' || section.type === 'bottom_sheet') ? 2 : 1;
+        return sendSuccess(res, { data: { schema_version: schemaVersion, revision: Number(active?.revision || 0), platform, surface, locale, valid_until: validUntil, sections } });
       }
       const ttl = validUntil ? Math.max(0, Math.min(15, Math.floor((Date.parse(validUntil) - now) / 1000))) : 15;
       res.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=0`);
       if (req.get('if-none-match') === etag) return res.status(304).end();
-      return sendSuccess(res, { data: { schema_version: 1, revision: Number(active?.revision || 0), platform, surface, locale, valid_until: validUntil, sections } });
+      const schemaVersion = sections.some((section) => section.type === 'dialog' || section.type === 'bottom_sheet') ? 2 : 1;
+      return sendSuccess(res, { data: { schema_version: schemaVersion, revision: Number(active?.revision || 0), platform, surface, locale, valid_until: validUntil, sections } });
     } catch (error) { next(error); }
   };
 
   getHomeLayoutDraft = async (req, res, next) => {
-    try { const surface = normalizeSurface(req.params.surface); const [draft, active] = await Promise.all([this.homeLayoutRepository.getDraft(surface), this.homeLayoutRepository.getActive(surface, 'web', 'en-IN')]); return sendSuccess(res, { data: { surface, draftRevision: Number(draft?.draftRevision || 0), sections: draft?.sections || [], activeRevision: Number(active?.revision || 0) } }); }
+    try {
+      const surface = normalizeSurface(req.params.surface);
+      const [draft, active] = await Promise.all([this.homeLayoutRepository.getDraft(surface), this.homeLayoutRepository.getActive(surface, 'web', 'en-IN')]);
+      const snapshot = !draft && active ? await this.homeLayoutRepository.getRevision(surface, active.revision) : null;
+      return sendSuccess(res, { data: { surface, draftRevision: Number(draft?.draftRevision || 0), sections: draft?.sections ?? snapshot?.sections ?? [], activeRevision: Number(active?.revision || 0) } });
+    }
     catch (error) { next(error); }
   };
 
@@ -117,6 +125,11 @@ export class ContentController {
     try {
       const surface = normalizeSurface(req.params.surface); const draft = await this.homeLayoutRepository.getDraft(surface);
       if (!draft) throw new BadRequestError('Save a draft before publishing.');
+      if (req.body?.expectedDraftRevision !== undefined && Number(req.body.expectedDraftRevision) !== Number(draft.draftRevision)) {
+        const conflict = new Error('The draft changed after review. Reload and review it again.');
+        conflict.statusCode = 409;
+        throw conflict;
+      }
       validateSections(draft.sections);
       const idempotencyKey = req.get('Idempotency-Key') || req.body?.idempotencyKey;
       if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length < 8 || idempotencyKey.length > 128) throw new BadRequestError('A valid Idempotency-Key is required to publish.');
@@ -435,7 +448,24 @@ async function mirrorHomeBannerSections(repository, sourceSurface, sourceSnapsho
 
 const PLATFORMS = new Set(['web', 'android', 'ios']);
 const SURFACES = new Set(['marketing_home', 'mobile_home', 'portal_home']);
-const SECTION_TYPES = new Set(['banner', 'featured_products', 'faq', 'tip', 'video', 'review', 'story', 'clinic', 'treatment', 'custom']);
+const SECTION_TYPES = new Set(['banner', 'dialog', 'bottom_sheet', 'featured_products', 'faq', 'tip', 'video', 'review', 'story', 'clinic', 'treatment', 'custom']);
+const OVERLAY_DESTINATIONS = new Set([
+  '/hair-test',
+  '/products',
+  '/videos',
+  '/reviews',
+  '/clinic-appointment',
+  '/wallet',
+  '/referrals',
+  '/orders',
+  '/notifications',
+]);
+const OVERLAY_AUDIENCES = new Set([
+  'all',
+  'assessment_pending',
+  'assessment_completed',
+  'no_orders',
+]);
 const normalizePlatform = (value) => { const platform = String(value || '').trim().toLowerCase(); if (!PLATFORMS.has(platform)) throw new BadRequestError('Platform must be web, android, or ios.'); return platform; };
 const normalizeSurface = (value) => { const surface = String(value || '').trim().toLowerCase(); if (!SURFACES.has(surface)) throw new BadRequestError('Surface must be marketing_home, mobile_home, or portal_home.'); return surface; };
 const normalizeLocale = (value) => { const locale = String(value || 'en-IN').trim(); if (!/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(locale)) throw new BadRequestError('Locale must be a valid BCP-47 language tag.'); return locale; };
@@ -457,6 +487,68 @@ function validateSections(sections) {
         let https = false;
         try { const url = new URL(value); https = url.protocol === 'https:' && !url.username && !url.password; } catch { /* invalid URL */ }
         if (!local && !https) throw new BadRequestError(`sections[${index}].items[${itemIndex}].${field} must be a safe HTTPS or same-site URL.`);
+      }
+      const metadata = item.metadata && typeof item.metadata === 'object' && !Array.isArray(item.metadata) ? item.metadata : {};
+      validateSduiLayers(metadata, `sections[${index}].items[${itemIndex}].metadata`);
+      if (metadata.appearance !== undefined) {
+        const appearance = metadata.appearance;
+        if (!appearance || typeof appearance !== 'object' || Array.isArray(appearance)) throw new BadRequestError('Banner appearance must be an object.');
+        const bounds = { fillOpacity: [0, 100], cornerRadius: [0, 48], strokeWidth: [0, 12], shadowBlur: [0, 48], shadowY: [-24, 24], shadowOpacity: [0, 100] };
+        for (const [field, [min, max]] of Object.entries(bounds)) {
+          if (appearance[field] !== undefined && (typeof appearance[field] !== 'number' || !Number.isFinite(appearance[field]) || appearance[field] < min || appearance[field] > max)) {
+            throw new BadRequestError(`Banner appearance ${field} must be between ${min} and ${max}.`);
+          }
+        }
+        for (const field of ['strokeColor', 'shadowColor']) {
+          if (appearance[field] !== undefined && !/^#[0-9a-f]{6}$/i.test(String(appearance[field]))) throw new BadRequestError(`Banner appearance ${field} must be a six-digit hex color.`);
+        }
+      }
+      if (section.type === 'dialog' || section.type === 'bottom_sheet') {
+        if (typeof item.title !== 'string' || !item.title.trim() || item.title.length > 160) throw new BadRequestError(`sections[${index}].items[${itemIndex}].title must contain 1 to 160 characters.`);
+        if (item.subtitle != null && (typeof item.subtitle !== 'string' || item.subtitle.length > 500)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].subtitle must be at most 500 characters.`);
+        if (item.content != null && (typeof item.content !== 'string' || item.content.length > 12000)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].content must be at most 12000 characters.`);
+        const overlayRoute = typeof item.actionUrl === 'string' ? item.actionUrl.trim() : '';
+        if (overlayRoute && !OVERLAY_DESTINATIONS.has(overlayRoute) && !/^\/products\/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$/.test(overlayRoute)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].actionUrl must be a supported in-app destination.`);
+        }
+        const triggerType = metadata.triggerType ?? 'home_entry';
+        if (!['home_entry', 'app_event'].includes(triggerType)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.triggerType must be home_entry or app_event.`);
+        if (triggerType === 'app_event' && (typeof metadata.triggerValue !== 'string' || !/^[a-z][a-z0-9_.-]{1,63}$/.test(metadata.triggerValue))) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.triggerValue must be a valid event key.`);
+        }
+        if (metadata.frequencyCap !== undefined && !['session', 'daily'].includes(metadata.frequencyCap)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.frequencyCap must be session or daily.`);
+        }
+        if (metadata.platforms !== undefined && (!Array.isArray(metadata.platforms) || metadata.platforms.length === 0 || metadata.platforms.some((value) => !['web', 'android', 'ios'].includes(value)) || new Set(metadata.platforms).size !== metadata.platforms.length)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.platforms must contain unique web, android, or ios values.`);
+        }
+        if (metadata.targetAudience !== undefined && !OVERLAY_AUDIENCES.has(metadata.targetAudience)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.targetAudience is invalid.`);
+        }
+        for (const field of ['startsAt', 'endsAt']) {
+          if (metadata[field] != null && metadata[field] !== '' && (typeof metadata[field] !== 'string' || !Number.isFinite(Date.parse(metadata[field])))) {
+            throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.${field} must be a valid date or timestamp.`);
+          }
+        }
+        if (metadata.startsAt && metadata.endsAt && Date.parse(metadata.endsAt) <= Date.parse(metadata.startsAt)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.endsAt must be later than startsAt.`);
+        }
+        if (typeof metadata.backgroundColor === 'string' && !/^#[0-9a-fA-F]{6}$/.test(metadata.backgroundColor)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.backgroundColor must be a six-digit hex color.`);
+        if (typeof metadata.textColor === 'string' && !/^#[0-9a-fA-F]{6}$/.test(metadata.textColor)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.textColor must be a six-digit hex color.`);
+        if (metadata.dismissible !== undefined && typeof metadata.dismissible !== 'boolean') throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.dismissible must be a boolean.`);
+      }
+      const animation = metadata.animation;
+      if (animation !== undefined) {
+        if (!animation || typeof animation !== 'object' || Array.isArray(animation)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.animation must be an object.`);
+        if (animation.preset !== undefined && !['none', 'fade', 'slide_up', 'scale', 'fade_slide'].includes(animation.preset)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.animation.preset is unsupported.`);
+        }
+        if (animation.durationMs !== undefined && (!Number.isInteger(animation.durationMs) || animation.durationMs < 0 || animation.durationMs > 1200)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.animation.durationMs must be an integer between 0 and 1200.`);
+        }
+        if (animation.delayMs !== undefined && (!Number.isInteger(animation.delayMs) || animation.delayMs < 0 || animation.delayMs > 1500)) {
+          throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.animation.delayMs must be an integer between 0 and 1500.`);
+        }
       }
     }
   }

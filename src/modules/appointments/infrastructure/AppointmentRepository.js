@@ -190,7 +190,7 @@ export class AppointmentRepository {
         const baseFilter = { id: String(id), ...(userId == null ? {} : { userId: Number(userId) }) };
         const current = await AppointmentModel.findOne(baseFilter).select('starts_at status').lean();
         if (!current) return null;
-        if (patch.status === 'Cancelled') update.$unset = { slot_key: 1 };
+        if ((patch.status || current.status) === 'Cancelled') update.$unset = { slot_key: 1 };
         else update.$set.slot_key = patch.starts_at || current.starts_at;
         const updated = await AppointmentModel.findOneAndUpdate(
           { ...baseFilter, starts_at: current.starts_at, status: current.status },

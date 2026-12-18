@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { getDatabaseBinding, getWorkerBindings } from '../../shared/database/runtime.js';
 import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../shared/errors/index.js';
 
-const minimum = 10000;
-const maximum = 2500000;
+const minimum = 1000;
+const maximum = 1000000;
 const pageSize = 20;
 
 export function walletEnabled() {
@@ -110,4 +110,5 @@ export async function recordTopupRefund(id, refund) {
   if (!result.meta.changes && !(await binding.prepare('SELECT 1 FROM wallet_entries WHERE reference = ?').bind(reference).first())) {
     throw new BadRequestError('Refunds exceed the verified top-up.');
   }
+  return Boolean(result.meta.changes);
 }

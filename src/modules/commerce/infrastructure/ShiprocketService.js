@@ -1,4 +1,5 @@
 import { BadRequestError, ConflictError, ServiceUnavailableError, BadGatewayError } from '../../../shared/errors/index.js';
+import { getWorkerBindings } from '../../../shared/database/runtime.js';
 import { isSandboxCommerceDeployment } from './CommerceRuntimeEnvironment.js';
 
 const API_BASES = Object.freeze({
@@ -79,6 +80,7 @@ export class ShiprocketService {
       package: { length, breadth, height, weight },
       configured: Boolean(apiBase && email && password && pickupLocation),
       testMode: false,
+      webhookConfigured: Boolean(getWorkerBindings()?.SHIPROCKET_WEBHOOK_SECRET || process.env.SHIPROCKET_WEBHOOK_SECRET),
     };
   }
 

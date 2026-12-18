@@ -96,7 +96,7 @@ test('order cancellation requires a non-empty reason within 300 characters', asy
   assert.equal(cancelled.fulfillment.cancellation_reason, 'Address entered incorrectly');
 });
 
-test('patient cannot self-cancel a captured online payment without the support refund review', async () => {
+test('patient cannot self-cancel a captured online payment without choosing a refund destination', async () => {
   let released = false;
   const order = new Order({
     order_id: 'ORD-PAID-TEST',
@@ -113,7 +113,7 @@ test('patient cannot self-cancel a captured online payment without the support r
 
   await assert.rejects(
     useCase.execute({ orderId: order.order_id, userId: 'patient-1', reason: 'Changed my mind' }),
-    /already paid.*contact support/i,
+    /choose a refund destination/i,
   );
   assert.equal(released, false);
 });
@@ -163,6 +163,15 @@ test('reverse carrier webhook updates return tracking without replacing the orde
     orderRepository: {
       async findByAwb() { return order; },
       async update(_id, patch) { order = mergeOrder(order, patch); return order; },
+      async applyCarrierEvent(_order, { event, mappedStatus, isReturn, stale }) {
+        const fulfillment = { shiprocket_events: [...(order.fulfillment.shiprocket_events || []), event] };
+        if (!stale) {
+          if (isReturn) fulfillment.shiprocket_return_status = event.status;
+          else { fulfillment.shiprocket_status = event.status; fulfillment.status = mappedStatus; }
+        }
+        order = mergeOrder(order, { fulfillment });
+        return order;
+      },
     },
   });
   const req = {
@@ -202,6 +211,15 @@ test('carrier webhook maps current scan status and timestamp from Shiprocket pay
     orderRepository: {
       async findByAwb() { return order; },
       async update(_id, patch) { order = mergeOrder(order, patch); return order; },
+      async applyCarrierEvent(_order, { event, mappedStatus, isReturn, stale }) {
+        const fulfillment = { shiprocket_events: [...(order.fulfillment.shiprocket_events || []), event] };
+        if (!stale) {
+          if (isReturn) fulfillment.shiprocket_return_status = event.status;
+          else { fulfillment.shiprocket_status = event.status; fulfillment.status = mappedStatus; }
+        }
+        order = mergeOrder(order, { fulfillment });
+        return order;
+      },
     },
   });
   const req = {

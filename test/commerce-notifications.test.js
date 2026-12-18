@@ -15,6 +15,7 @@ function order(status) {
     user_id: '42',
     order_id: 'ORD-NOTIFY-1',
     fulfillment: { status, tracking_number: 'AWB123' },
+    payment: { payment_status: 'Pending' },
     toJSON() { return { order_id: this.order_id, fulfillment: this.fulfillment }; },
   };
 }
@@ -41,6 +42,7 @@ test('manual fulfillment milestones create user notifications with order destina
 test('patient and admin order cancellations create an in-app notification', async () => {
   const notifications = [];
   const controller = new CommerceController({
+    orderRepository: { async findById() { return order('Preparing'); } },
     cancelOrderUseCase: { async execute() { return order('Cancelled'); } },
     notificationRepository: { async create(notification) { notifications.push(notification); return { id: 'notif-cancel' }; } },
   });

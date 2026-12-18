@@ -20,6 +20,12 @@ Shiprocket does not provide a separate API sandbox endpoint in its current API r
 
 The production D1 database is `dr-hair-production`. Create catalog, clinic, and admin configuration through the application/admin APIs. Do not seed historical production data. Migration `0004_admin_module_flags.sql` creates the initial admin navigation flags. Configure the first Super Admin ID and display name as Worker variables (`SUPER_ADMIN_ID`, `SUPER_ADMIN_NAME`). Generate its password hash with `npm run admin:setup`, then store it as the Worker secret `SUPER_ADMIN_PASSWORD_HASH` on `dr-hair-backend`. Never put the hash in `wrangler.jsonc` or commit it.
 
+### Payment and delivery environment setup
+
+Cashfree defaults to `CASHFREE_ENV=TEST`. For a separately provisioned production database and Worker, set `CASHFREE_ENV=PRODUCTION` and `CASHFREE_LIVE_PAYMENTS_ENABLED=true` only after merchant activation. Store `CASHFREE_LIVE_APP_ID` and `CASHFREE_LIVE_KEY_SECRET` as Worker secrets. Set HTTPS `WEB_APP_PUBLIC_URL` and `CASHFREE_WEBHOOK_URL` to the corresponding live web origin and `/api/v1/commerce/webhook/payment` endpoint. Keep sandbox and live orders in separate databases. Never switch the gateway mode on a database containing unsettled sandbox payments.
+
+Configure Shiprocket's webhook to POST to `/api/v1/commerce/webhooks/carrier-updates` with an `x-api-key` matching the `SHIPROCKET_WEBHOOK_SECRET` Worker secret. Configure the provider dashboard separately. Missing secrets cause the receiver to reject updates. Keep Shiprocket test mode off only when real fulfillment is intended. Live Cashfree checkout rejects simulated or unconfigured delivery services.
+
 ## Persistence and media
 
 D1 is authoritative for users, appointments, assessments, treatments, products, carts, orders, payments, inventory, webhooks, notifications, and admin settings. Migrations are in `migrations/`. High-use fields have SQLite expression indexes; all D1 statements bind request values.

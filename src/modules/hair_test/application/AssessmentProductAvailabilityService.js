@@ -37,7 +37,7 @@ export class AssessmentProductAvailabilityService {
       product_availability: { status: 'checked', shop_enabled: false },
     };
     if (!aiAssessment || !this.featureFlagRepository || !this.productRepository) return result;
-    if (aiAssessment.next_step_recommendation?.type === 'doctor_appointment') {
+    if (aiAssessment.ai_status !== 'available' || aiAssessment.next_step_recommendation?.type !== 'products') {
       result.product_availability.status = 'not_applicable';
       return result;
     }

@@ -410,6 +410,7 @@ export const createContainer = (overrides = {}) => {
       cartRepository,
       paymentGatewayService,
       getShippingQuoteUseCase,
+      shiprocketService,
       couponRepository,
       auditEventRepository,
     });

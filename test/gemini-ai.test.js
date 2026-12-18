@@ -5,6 +5,25 @@ import { config } from '../src/config/env.js';
 import { clearStorageBindings, setStorageBindings } from '../src/shared/storage/runtime.js';
 
 describe('GeminiAiService Unit & Integration Tests', () => {
+  it('keeps only allowed product categories for a provider-backed non-priority result', async () => {
+    const service = new GeminiAiService({
+      apiKey: 'test-fake-key',
+      fetchFn: async () => ({
+        ok: true,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({
+          scalp_health_score: 75, stage_classification: 'Reported thinning', summary: 'Reported gradual thinning.',
+          next_step_recommendation: { type: 'products' },
+          recommended_regimen: { target_products: [{ category: 'Serums' }, { category: 'Medicine' }, { category: 'Serums' }] },
+        }) }] } }] }),
+      }),
+    });
+    const result = await service.generateHairTestAssessment({ hair_fall_pattern: 'gradual' });
+    assert.equal(result.next_step_recommendation.type, 'products');
+    assert.deepEqual(result.recommended_regimen.target_products, [{ category: 'Serums' }]);
+    const priority = await service.generateHairTestAssessment({ hair_fall_pattern: 'patchy' });
+    assert.equal(priority.next_step_recommendation.type, 'doctor_appointment');
+    assert.deepEqual(priority.recommended_regimen.target_products, []);
+  });
   it('should not invent a score, stage, or product plan when no API key is provided', async () => {
     const service = new GeminiAiService({ apiKey: '' });
     const result = await service.generateHairTestAssessment({

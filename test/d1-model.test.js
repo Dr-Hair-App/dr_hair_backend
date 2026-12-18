@@ -28,7 +28,8 @@ test('D1Model builds filters for plain and nested field paths', async () => {
     assert.deepEqual(statements[0].args, ['active']);
     assert.match(statements[1].sql, /json_each\(payload, '\$\.metadata'\)/);
     assert.match(statements[1].sql, /json_extract\(nested\.value, '\$\.slug'\)/);
-    assert.deepEqual(statements[1].args, ['hair-care']);
+    assert.match(statements[1].sql, /json_extract\(payload, '\$\.metadata\.slug'\) = \?/);
+    assert.deepEqual(statements[1].args, ['hair-care', 'hair-care']);
   } finally {
     clearDatabaseBinding();
   }
