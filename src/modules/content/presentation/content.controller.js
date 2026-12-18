@@ -530,11 +530,15 @@ function validateSections(sections) {
             throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.${field} must be a valid date or timestamp.`);
           }
         }
-        if (metadata.startsAt && metadata.endsAt && Date.parse(metadata.endsAt) <= Date.parse(metadata.startsAt)) {
+        const endInstant = Date.parse(metadata.endsAt) + (/^\d{4}-\d{2}-\d{2}$/.test(metadata.endsAt || '') ? 86400000 : 0);
+        if (metadata.startsAt && metadata.endsAt && endInstant <= Date.parse(metadata.startsAt)) {
           throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.endsAt must be later than startsAt.`);
         }
-        if (typeof metadata.backgroundColor === 'string' && !/^#[0-9a-fA-F]{6}$/.test(metadata.backgroundColor)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.backgroundColor must be a six-digit hex color.`);
-        if (typeof metadata.textColor === 'string' && !/^#[0-9a-fA-F]{6}$/.test(metadata.textColor)) throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.textColor must be a six-digit hex color.`);
+        for (const field of ['backgroundColor', 'backgroundColorEnd', 'textColor', 'subtitleColor', 'messageColor', 'ctaColor', 'ctaTextColor']) {
+          if (metadata[field] !== undefined && (typeof metadata[field] !== 'string' || !/^#[0-9a-f]{6}$/i.test(metadata[field]))) {
+            throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.${field} must be a six-digit hex color.`);
+          }
+        }
         if (metadata.dismissible !== undefined && typeof metadata.dismissible !== 'boolean') throw new BadRequestError(`sections[${index}].items[${itemIndex}].metadata.dismissible must be a boolean.`);
       }
       const animation = metadata.animation;
